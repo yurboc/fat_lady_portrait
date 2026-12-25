@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Пульт ведущего — Толстая дама</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;background:#14100c;color:#e9dcc6;font:15px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif}
+  main{max-width:1100px;margin:0 auto;padding:18px 18px 60px}
+  h1{font:400 22px ui-serif,Georgia,serif;margin:0 0 4px}
+  .muted{color:#9c8f79;font-size:13px}
+  .card{background:#1b1510;border:1px solid #2c2318;border-radius:14px;padding:14px 16px;margin-top:14px}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  label{font-size:12px;color:#9c8f79;display:block;margin-top:10px}
+  input,select{background:#241c14;border:1px solid #3a2e20;color:#e9dcc6;border-radius:8px;
+    padding:8px 10px;font:inherit;font-size:14px}
+  input[type=range]{padding:0;width:100%}
+  button{background:linear-gradient(#e8cf9a,#c8a463);color:#281a0c;border:1px solid #8a6129;
+    border-radius:9px;padding:9px 16px;font:600 14px ui-sans-serif,system-ui,sans-serif;cursor:pointer}
+  button.ghost{background:#241c14;color:#e9dcc6;border-color:#3a2e20;font-weight:400}
+  .chip{font:600 14px/1 ui-sans-serif,system-ui,sans-serif;padding:8px 14px;border-radius:999px;
+    background:#241d14;border:1px solid #3e3122;color:#9c8d75}
+  .chip.listening{background:#1e2a1c;color:#9fd39a;border-color:#2f4a2c}
+  .chip.recording{background:#3a1f1c;color:#f0a08a;border-color:#5d2f28}
+  .chip.thinking{background:#2a2a16;color:#e0cf8a;border-color:#4a4626}
+  .chip.answering{background:#1c2733;color:#9ac4e0;border-color:#2b4256}
+  .chip.error{background:#3a1c1c;color:#f08a8a}
+  .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+  #feed{max-height:32vh;overflow:auto;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+  #feed div{padding:3px 0;border-bottom:1px dashed #241d14}
+  .tm{opacity:.45;margin-right:8px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:14px}
+  .kv b{font-weight:400;color:#ffe9bd}
+  .pill{display:inline-block;background:#241c14;border:1px solid #3a2e20;border-radius:999px;
+    padding:2px 9px;font-size:12px;color:#b9a888;margin:2px 4px 2px 0}
+</style></head>
+<body><main>
+
+  <h1>Толстая дама — пульт</h1>
+  <div class="muted">сессия <span id="sid">ждём киоск…</span> · связь <span id="ws">—</span> · <span id="ver">версия …</span></div>
+
+  <div class="card">
+    <div class="row">
+      <span class="chip" id="stateChip">нет связи</span>
+      <span class="muted">прошло гостей: <b id="passed">0</b></span>
+      <span class="muted">вопросов: <b id="asked">0</b></span>
+      <span class="muted">загадано: <b id="secret">—</b></span>
+    </div>
+    <div class="kv" style="margin-top:12px">
+      <span class="muted">услышано</span><b id="heard">—</b>
+      <span class="muted">вердикт</span><b id="verdict">—</b>
+      <span class="muted">реплика</span><b id="reply">—</b>
+      <span class="muted">время</span><b id="timings">—</b>
+      <span class="muted">модели</span><b id="models">—</b>
+    </div>
+    <div class="row"><button class="ghost" id="replay">Прослушать реплику</button>
+      <audio id="player" style="height:34px"></audio></div>
+  </div>
+
+  <div class="card">
+    <div class="muted">что происходит прямо сейчас</div>
+    <div id="feed"></div>
+  </div>
+
+  <div class="card">
+    <div class="muted">настройки (применяются сразу, киоск подхватывает со следующего ответа)</div>
+    <div class="grid3">
+      <div>
+        <label>распознавание речи</label>
+        <select id="sttModel"></select>
+        <label>резервная модель распознавания</label>
+        <select id="sttFallback"></select>
+        <label>модель-судья</label>
+        <select id="judgeModel"></select>
+        <label>резервный судья</label>
+        <select id="judgeFallback"></select>
+      </div>
+      <div>
+        <label>голос озвучки</label>
+        <select id="ttsVoice"></select>
+        <label>терпение к паузам: <b id="vadVal">900</b> мс</label>
+        <input id="vad" type="range" min="500" max="2000" step="50">
+        <label>чувствительность к речи: <b id="thrVal">2.4</b>×</label>
+        <input id="thr" type="range" min="1.5" max="4" step="0.1">
+        <label>лимит вопросов</label>
+        <input id="maxQ" type="number" min="5" max="60" style="width:110px">
+      </div>
+    </div>
+    <div class="row"><button id="save">Сохранить</button><span class="muted" id="saveMsg"></span></div>
+  </div>
+
+  <div class="card">
+    <div class="muted">проверка без гостя</div>
+    <div class="row">
+      <input id="testQ" placeholder="вопрос текстом, например: это одежда?" style="flex:1;min-width:260px">
+      <button id="askBtn">Спросить</button>
+      <button class="ghost" id="ttsBtn">Озвучить текст</button>
+    </div>
+    <div class="kv" style="margin-top:10px">
+      <span class="muted">ответ</span><b id="testOut">—</b>
+    </div>
+    <div class="row">
+      <select id="secretPick"></select>
+      <button class="ghost" id="resetBtn">Новая игра</button>
+      <button class="ghost" id="nextBtn">Следующая загадка</button>
+    </div>
+  </div>
+
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let sid = localStorage.getItem('fl_session') || null;
+let lastAudio = null;
+let MODELS = {stt: [], judge: [], voices: []};
+let SCORES = {stt: {}, judge: {}};
+
+const STATE_TEXT = {idle:'простой', listening:'● слушаю', recording:'🎤 гость говорит',
+                    thinking:'◐ думаю', answering:'♪ отвечаю', error:'⚠ ошибка'};
+function setState(st){
+  const c = $('#stateChip'); c.textContent = STATE_TEXT[st] || (st || '—');
+  c.className = 'chip ' + (st || '');
+}
+function feedPush(kind, detail){
+  const t = new Date().toLocaleTimeString('ru-RU', {hour12:false});
+  const d = document.createElement('div');
+  d.innerHTML = `<span class="tm">${t}</span>${STATE_TEXT[kind] || kind}` +
+                (detail ? ` — <i>${String(detail).slice(0,140)}</i>` : '');
+  $('#feed').prepend(d);
+  while($('#feed').children.length > 80) $('#feed').lastChild.remove();
+}
+
+function render(op){
+  if(!op) return;
+  if(op.id) $('#sid').textContent = op.id;
+  setState(op.state);
+  if(op.secret) $('#secret').textContent = op.secret;
+  $('#passed').textContent = op.passed ?? 0;
+  $('#asked').textContent = op.asked ?? 0;
+  if(op.last_heard !== undefined) $('#heard').textContent = op.last_heard || '—';
+  if(op.last_verdict !== undefined) $('#verdict').textContent = op.last_verdict || '—';
+  if(op.last_reply !== undefined) $('#reply').textContent = op.last_reply || '—';
+  const t = op.last_stt_ms || op.last_judge_ms || op.last_tts_ms;
+  if(t !== undefined){
+    $('#timings').textContent = t
+      ? `STT ${op.last_stt_ms} мс · судья ${op.last_judge_ms} мс · озвучка ${op.last_tts_ms} мс` : '—';
+  }
+}
+
+async function loadSettings(){
+  const d = await (await fetch('/api/settings')).json();
+  const m = await (await fetch('/api/models')).json();
+  MODELS = {stt: m.stt.map(x=>x.id), judge: m.judge.map(x=>x.id), voices: m.voices};
+  for(const x of m.stt) SCORES.stt[x.id] = `точность ${x.score.toFixed(2)} · ~${x.sec} с`;
+  for(const x of m.judge) SCORES.judge[x.id] = `${x.score} · ~${x.sec} с`;
+
+  const fill = (sel, list, cur, scores) => {
+    sel.innerHTML = list.map(id => `<option value="${id}" ${id===cur?'selected':''}>${id}${scores&&scores[id]?` — ${scores[id]}`:''}</option>`).join('');
+  };
+  fill($('#sttModel'), MODELS.stt, d.settings.stt_model, SCORES.stt);
+  fill($('#sttFallback'), MODELS.stt, d.settings.stt_fallback, SCORES.stt);
+  fill($('#judgeModel'), MODELS.judge, d.settings.judge_model, SCORES.judge);
+  fill($('#judgeFallback'), MODELS.judge, d.settings.judge_fallback, SCORES.judge);
+  $('#ttsVoice').innerHTML = MODELS.voices.map(v=>`<option ${v===d.settings.tts_voice?'selected':''}>${v}</option>`).join('');
+  $('#vad').value = d.settings.vad_silence_ms; $('#vadVal').textContent = d.settings.vad_silence_ms;
+  $('#thr').value = d.settings.vad_thr_factor; $('#thrVal').textContent = d.settings.vad_thr_factor;
+  $('#maxQ').value = d.settings.max_questions;
+
+  const secrets = await (await fetch('/api/secrets')).json();
+  $('#secretPick').innerHTML = secrets.map(s=>`<option>${s}</option>`).join('');
+}
+
+$('#vad').oninput = e => $('#vadVal').textContent = e.target.value;
+$('#thr').oninput = e => $('#thrVal').textContent = e.target.value;
+
+$('#save').onclick = async () => {
+  const patch = {
+    stt_model: $('#sttModel').value, stt_fallback: $('#sttFallback').value,
+    judge_model: $('#judgeModel').value, judge_fallback: $('#judgeFallback').value,
+    tts_voice: $('#ttsVoice').value,
+    vad_silence_ms: Number($('#vad').value), vad_thr_factor: Number($('#thr').value),
+    max_questions: Number($('#maxQ').value),
+  };
+  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({patch})});
+  const d = await r.json();
+  $('#saveMsg').textContent = d.ok ? 'сохранено' : 'не применилось';
+  feedPush('settings', `STT ${d.settings.stt_model}, судья ${d.settings.judge_model}, голос ${d.settings.tts_voice}`);
+  setTimeout(()=>$('#saveMsg').textContent='', 2500);
+};
+
+$('#askBtn').onclick = async () => {
+  const q = $('#testQ').value.trim();
+  if(!q) return;
+  if(!sid){ $('#testOut').textContent = 'сначала запустите киоск'; return; }
+  const t0 = performance.now();
+  const d = await (await fetch('/api/text', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({session_id: sid, text: q})})).json();
+  const ms = Math.round(performance.now() - t0);
+  $('#testOut').textContent = `${d.verdict}: ${d.reply} (${ms} мс)`;
+  feedPush('turn', `${q} → ${d.verdict}: ${d.reply}`);
+  if(d.audio){ lastAudio = d.audio; $('#player').src = d.audio; }
+};
+
+$('#ttsBtn').onclick = async () => {
+  const q = $('#testQ').value.trim() || 'Проверка голоса, милочка.';
+  const d = await (await fetch('/api/tts', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({text: q})})).json();
+  if(d.audio){ lastAudio = d.audio; $('#player').src = d.audio; $('#player').play().catch(()=>{});
+    $('#testOut').textContent = `озвучено за ${d.sec} с`; }
+  else $('#testOut').textContent = 'озвучка не удалась';
+};
+
+$('#replay').onclick = () => { if(lastAudio){ $('#player').src = lastAudio; $('#player').play().catch(()=>{}); } };
+
+$('#resetBtn').onclick = async () => {
+  const d = await (await fetch('/api/start', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({mode:'danetki', secret: $('#secretPick').value || null})})).json();
+  sid = d.session.id; localStorage.setItem('fl_session', sid);
+  render(d.operator);
+  feedPush('start', `новая игра, загадано: ${d.operator.secret}`);
+};
+
+$('#nextBtn').onclick = async () => {
+  if(!sid) return;
+  const d = await (await fetch('/api/next', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({session_id: sid, text: ''})})).json();
+  if(d.session) render(d.session);
+  feedPush('round', 'загадано новое');
+};
+
+function connect(){
+  $('#ws').textContent = '…';
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws/_all`);
+  ws.onopen = () => { $('#ws').textContent = 'ok'; };
+  ws.onclose = () => { $('#ws').textContent = 'нет'; setState('idle'); setTimeout(connect, 2000); };
+  ws.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if(d.type === 'hello_all'){ if(d.operator) render(d.operator); return; }
+    if(d.type === 'client'){ setState(d.kind); feedPush(d.kind, d.detail); }
+    if(d.type === 'turn'){
+      feedPush('turn', `${d.heard || ''} → ${d.verdict}: ${d.reply || ''}`);
+      if(d.audio){ lastAudio = d.audio; $('#player').src = d.audio; }
+    }
+    if(d.type === 'round') feedPush('round', 'дверь открыта, загадано новое');
+    if(d.type === 'settings') feedPush('settings', 'настройки изменены');
+    if(d.operator) render(d.operator);
+  };
+}
+
+(async function boot(){
+  fetch('/api/version').then(r=>r.json())
+    .then(v => $('#ver').textContent = `версия v${v.version} · ${v.sha}`).catch(()=>{});
+  await loadSettings();
+  connect();
+})();
+</script></body></html>

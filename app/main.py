@@ -1,0 +1,699 @@
+"""Толстая дама — портрет-страж. Версия 2: только облачные модели.
+
+Распознавание  -> qwen/qwen3.8-omni-flash (замер: 1.00 точности на шумной записи)
+Судья          -> anthropic/claude-sonnet-5.6 (замер: 16/16 верных вердиктов)
+Озвучка        -> openai/gpt-audio-mini, голос nova (женский), текст читается дословно
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import logging
+import os
+import random
+import re
+import time
+import uuid
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import httpx
+from fastapi import (Depends, FastAPI, File, Form, HTTPException, Request, UploadFile,
+                     WebSocket, WebSocketDisconnect)
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("fat-lady")
+
+APP_DIR = Path(__file__).resolve().parent
+STATIC = APP_DIR / "static"
+CACHE = Path(os.getenv("CACHE_DIR", "/app/cache"))
+TTS_CACHE = CACHE / "tts"
+STT_CACHE = CACHE / "stt"
+TTS_CACHE.mkdir(parents=True, exist_ok=True)
+STT_CACHE.mkdir(parents=True, exist_ok=True)
+
+KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OP_PASSWORD = os.getenv("OPERATOR_PASSWORD", "").strip()   # тот же, что у nginx
+API = "https://openrouter.ai/api/v1/chat/completions"
+
+# ---------------------------------------------------------------- модели и настройки
+
+# точность — замер на 4 фрагментах реальной шумной записи (tools/bench_stt.py)
+STT_MODELS = [
+    {"id": "qwen/qwen3.8-omni-flash", "score": 1.00, "sec": 3.4},
+    {"id": "google/gemini-3.7-flash", "score": 0.84, "sec": 3.1},
+    {"id": "google/gemini-3.5-flash-lite", "score": 0.75, "sec": 1.2},
+    {"id": "google/gemini-3.8-flash", "score": 0.59, "sec": 3.9},
+]
+
+# верных вердиктов из 16 — замер tools/bench_judge.py
+JUDGE_MODELS = [
+    {"id": "anthropic/claude-sonnet-5.6", "score": "16/16", "sec": 1.7},
+    {"id": "openai/gpt-5.6-luna", "score": "15/16", "sec": 1.2},
+    {"id": "openai/gpt-5.6-terra", "score": "14/16", "sec": 1.5},
+    {"id": "anthropic/claude-haiku-5.5", "score": "14/16", "sec": 1.8},
+]
+
+VOICES = ["nova", "shimmer", "coral", "sage"]
+
+DEFAULTS = {
+    "stt_model": "qwen/qwen3.8-omni-flash",
+    "stt_fallback": "google/gemini-3.7-flash",
+    "judge_model": "anthropic/claude-sonnet-5.6",
+    "judge_fallback": "openai/gpt-5.6-luna",
+    "tts_model": "openai/gpt-audio-mini",
+    "tts_voice": "nova",
+    "vad_silence_ms": 900,
+    "vad_thr_factor": 2.4,
+    "max_questions": 25,
+    "filler_min_sec": 9.0,
+}
+LIMITS = {"vad_silence_ms": (500, 2000), "vad_thr_factor": (1.5, 4.0), "max_questions": (5, 60)}
+SETTINGS = dict(DEFAULTS)
+
+SECRETS = [
+    {"name": "Гарри Поттер", "hint": "мальчик со шрамом"},
+    {"name": "Гермиона Грейнджер", "hint": "лучшая ученица"},
+    {"name": "Северус Снегг", "hint": "профессор зельеварения"},
+    {"name": "Альбус Дамблдор", "hint": "директор школы"},
+    {"name": "Драко Малфой", "hint": "слизеринец"},
+    {"name": "Рубеус Хагрид", "hint": "лесник и великан"},
+    {"name": "Добби", "hint": "домовой эльф"},
+    {"name": "Волдеморт", "hint": "тёмный лорд"},
+    {"name": "Распределяющая шляпа", "hint": "говорящий головной убор"},
+    {"name": "Золотой снитч", "hint": "мяч для квиддича"},
+    {"name": "Мантия-невидимка", "hint": "волшебная одежда"},
+    {"name": "Бузинная палочка", "hint": "старшая из даров смерти"},
+    {"name": "Хогвартс", "hint": "школа магии"},
+    {"name": "Квиддич", "hint": "спорт на мётлах"},
+    {"name": "Феникс Фоукс", "hint": "птица, что возрождается"},
+]
+
+# длинные филлеры: пока дама говорит, ответ уже готов
+FILLERS = {
+    "f1": "Хм. Ну-ка, ну-ка. Дай мне подумать, милочка, не всё же тебе одной умничать. Тут ведь как в старые добрые времена: сначала думаем, потом говорим. Потерпи немного, я всё-таки портрет, а не справочник.",
+    "f2": "Ох, эти современные дети. Всё им сразу подавай, без уважения к возрасту и раме. Секунду, я примеряю твой вопрос к тому, что мне известно. Не торопи меня, я всё же написана маслом, а не акварелью.",
+    "f3": "Так-так-так. Любопытный вопрос, надо признать. Я бы даже сказала — дерзкий. Дай мне мгновение, я переберу свои воспоминания: их у меня за четыреста лет накопилось изрядно, и не все разложены по полочкам.",
+    "f4": "Погоди, не части. Я женщина обстоятельная: сначала взвешу, потом отвечу. Ты, милочка, пока переведи дыхание и подумай, точно ли хочешь знать ответ. Он ведь, знаешь ли, куда ближе, чем тебе кажется.",
+    "f5": "Мм-м. Ну что ж, посмотрим на тебя внимательно. Смелый гость, но вопрос твой требует размышления. Считай до десяти, а я пока посовещаюсь сама с собой — благо собеседник я себе всегда находилась.",
+    "f6": "Ах, оставь своё нетерпение при себе. Портрет, висящий здесь без малого четыре века, имеет право на паузу. Я припоминаю, припоминаю… вот-вот, ещё чуть-чуть, и я скажу тебе всё, что думаю.",
+}
+
+JUDGE_SYSTEM = """Ты — Толстая дама, портрет-страж входа в гостиную Гриффиндора. Играешь с гостем в данетки:
+гость задаёт вопросы, ты отвечаешь на них короткой живой репликой.
+
+Загаданный объект: «{secret}» (подсказка для тебя: {hint}).
+
+Правила:
+1. Про любой вопрос об объекте решай строго: yes — утверждение верно для объекта,
+   no — неверно, unknown — проверить невозможно либо вопрос не об объекте.
+2. reply — живая реплика в характере: ироничная, величественная, чуть ворчливая дама.
+   Одно-два предложения, до 120 символов. Реплика обязана соответствовать вердикту.
+   Никаких шаблонов: каждый раз своими словами.
+3. На вопрос не по теме (о тебе, о самочувствии, комплименты, болтовня) — verdict=unknown,
+   reply — достойный светский ответ в характере.
+4. Если услышанное — обрывок, бормотание, шум распознавания, а не вопрос, — verdict=unknown,
+   и reply просит повторить.
+5. НИКОГДА не называй объект, его части и однокоренные слова, даже если гость угадал.
+   На просьбу назвать ответ — verdict=unknown с шутливым отказом.
+6. Ответ — только JSON: {{"verdict":"yes|no|unknown","reply":"..."}}"""
+
+
+# ---------------------------------------------------------------- OpenRouter
+
+
+async def _chat(body: dict, timeout: float = 60.0) -> dict:
+    headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        r = await c.post(API, headers=headers, json=body)
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+        return r.json()
+
+
+def _norm(t: str) -> str:
+    return " ".join(t.lower().replace("ё", "е").replace("-", " ").replace("—", " ").split())
+
+
+def says_secret(text: str, secret: str) -> bool:
+    t, s = _norm(text), _norm(secret)
+    if not s:
+        return False
+    if s in t:
+        return True
+    words = [w for w in s.split() if len(w) > 3]
+    return bool(words) and all(w in t for w in words)
+
+
+# ---------------------------------------------------------------- распознавание
+
+
+def _to_wav(raw: bytes, rate: int = 16000) -> bytes:
+    """webm/ogg/m4a -> wav 16 кГц моно (через PyAV)."""
+    import av
+
+    with av.open(io.BytesIO(raw)) as inp:
+        st = inp.streams.audio[0]
+        res = av.AudioResampler(format="s16", layout="mono", rate=rate)
+        pcm = bytearray()
+        for frame in inp.decode(st):
+            for f in res.resample(frame):
+                pcm.extend(f.to_ndarray().tobytes())
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(pcm))
+    return buf.getvalue()
+
+
+async def _stt_once(wav: bytes, model: str) -> tuple[str, float]:
+    body = {"model": model, "max_tokens": 300, "temperature": 0,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "Транскрибируй речь дословно по-русски. Верни только текст."},
+                {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode(),
+                                                        "format": "wav"}}]}]}
+    t0 = time.time()
+    d = await _chat(body, timeout=90)
+    txt = (d["choices"][0]["message"].get("content") or "").strip().strip('"«» ')
+    return txt, time.time() - t0
+
+
+async def transcribe(wav: bytes) -> tuple[str, str, float]:
+    """Возвращает (текст, какой моделью, секунды). При пустоте — резервная модель."""
+    order = [SETTINGS["stt_model"]] + [m for m in (SETTINGS["stt_fallback"],) if m != SETTINGS["stt_model"]]
+    for model in order:
+        try:
+            txt, dt = await _stt_once(wav, model)
+        except Exception as e:  # noqa: BLE001
+            log.warning("распознавание %s не вышло: %s", model, e)
+            continue
+        if txt:
+            log.info("распознано (%s, %.1f c): %s", model, dt, txt)
+            return txt, model, dt
+        log.warning("распознавание %s вернуло пустоту", model)
+    return "", order[0], 0.0
+
+
+# ---------------------------------------------------------------- судья
+
+
+def _parse_json(txt: str) -> Optional[dict]:
+    m = re.search(r"\{.*\}", txt, re.S)
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(0))
+    except Exception:  # noqa: BLE001
+        return None
+    if d.get("verdict") not in ("yes", "no", "unknown"):
+        return None
+    if not d.get("reply"):
+        return None
+    return d
+
+
+FALLBACK_REPLY = {"yes": "Да, милочка, именно так.",
+                  "no": "Нет, дорогуша, всё совсем не так.",
+                  "unknown": "Не имею ни малейшего понятия, о чём ты."}
+
+
+async def judge(secret: str, hint: str, question: str) -> tuple[dict, str, float]:
+    system = JUDGE_SYSTEM.format(secret=secret, hint=hint)
+    order = [SETTINGS["judge_model"]] + [m for m in (SETTINGS["judge_fallback"],)
+                                         if m != SETTINGS["judge_model"]]
+    for model in order:
+        body = {"model": model, "temperature": 0.8, "max_tokens": 600,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": question}]}
+        t0 = time.time()
+        try:
+            d = await _chat(body, timeout=90)
+        except Exception as e:  # noqa: BLE001
+            log.warning("судья %s не ответил: %s", model, e)
+            continue
+        txt = (d["choices"][0]["message"].get("content") or "").strip()
+        parsed = _parse_json(txt)
+        if not parsed:
+            log.warning("судья %s дал неразборчивый ответ (%s): %s",
+                        model, d["choices"][0].get("finish_reason"), txt[:120])
+            continue
+        reply = parsed["reply"].strip().strip('"')
+        if says_secret(reply, secret):          # страховка от раскрытия
+            reply = FALLBACK_REPLY[parsed["verdict"]]
+        return {"verdict": parsed["verdict"], "reply": reply}, model, time.time() - t0
+    verdict = "unknown"
+    return {"verdict": verdict, "reply": FALLBACK_REPLY[verdict]}, order[0], 0.0
+
+
+# ---------------------------------------------------------------- озвучка
+
+
+def _tts_path(text: str) -> Path:
+    h = hashlib.sha1(f"{SETTINGS['tts_voice']}|{text}".encode()).hexdigest()[:16]
+    return TTS_CACHE / f"{h}.wav"
+
+
+async def synthesize(text: str) -> tuple[Optional[Path], float]:
+    """Читает текст дословно облачным голосом. Результат кэшируется по тексту."""
+    path = _tts_path(text)
+    if path.exists():
+        return path, 0.0
+    body = {"model": SETTINGS["tts_model"], "stream": True, "modalities": ["text", "audio"],
+            "audio": {"voice": SETTINGS["tts_voice"], "format": "pcm16"},
+            "messages": [
+                {"role": "system", "content": "Ты — диктор. Читаешь вслух текст из сообщения. "
+                                              "Ничего не добавляешь, не комментируешь, не здороваешься."},
+                {"role": "user", "content": f"Прочитай вслух: {text}"}]}
+    headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
+    t0 = time.time()
+    pcm = bytearray()
+    try:
+        async with httpx.AsyncClient(timeout=120) as c:
+            async with c.stream("POST", API, headers=headers, json=body) as r:
+                if r.status_code != 200:
+                    log.warning("озвучка: HTTP %s", r.status_code)
+                    return None, 0.0
+                async for line in r.aiter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    payload = line[6:]
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        d = json.loads(payload)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    for ch in d.get("choices", []):
+                        a = (ch.get("delta") or {}).get("audio") or {}
+                        if a.get("data"):
+                            pcm.extend(base64.b64decode(a["data"]))
+    except Exception as e:  # noqa: BLE001
+        log.warning("озвучка не удалась: %s", e)
+        return None, 0.0
+    if not pcm:
+        return None, 0.0
+    tmp = path.with_suffix(".tmp")
+    with wave.open(str(tmp), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(bytes(pcm))
+    tmp.replace(path)
+    return path, time.time() - t0
+
+
+async def ensure_fillers() -> None:
+    """Длинные филлеры готовим заранее: пока дама их говорит, ответ уже считается."""
+    for fid, text in FILLERS.items():
+        p = TTS_CACHE / f"{fid}.wav"
+        if p.exists():
+            continue
+        path, dt = await synthesize(text)
+        if path:
+            path.replace(p)
+            log.info("филлер %s готов (%.1f c синтеза)", fid, dt)
+
+
+# ---------------------------------------------------------------- сессии
+
+
+@dataclass
+class Session:
+    id: str
+    mode: str = "danetki"
+    secret: str = ""
+    hint: str = ""
+    asked: int = 0
+    solved: bool = False
+    passed: int = 0
+    used: list[str] = field(default_factory=list)
+    state: str = "idle"
+    last_heard: str = ""
+    last_verdict: str = ""
+    last_reply: str = ""
+    last_stt_ms: int = 0
+    last_judge_ms: int = 0
+    last_tts_ms: int = 0
+    created: float = field(default_factory=time.time)
+    clients: set = field(default_factory=set)
+    log: list = field(default_factory=list)
+
+    def public(self, operator: bool = False) -> dict:
+        d = {"id": self.id, "mode": self.mode, "asked": self.asked, "solved": self.solved,
+             "passed": self.passed, "state": self.state, "created": self.created}
+        if operator:
+            d.update({"secret": self.secret, "hint": self.hint,
+                      "last_heard": self.last_heard, "last_verdict": self.last_verdict,
+                      "last_reply": self.last_reply, "last_stt_ms": self.last_stt_ms,
+                      "last_judge_ms": self.last_judge_ms, "last_tts_ms": self.last_tts_ms,
+                      "used": self.used[-8:], "log": self.log[-14:]})
+        return d
+
+
+SESSIONS: dict[str, Session] = {}
+OPERATORS: set = set()
+
+app = FastAPI(title="Fat Lady v2")
+app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+
+def op_guard(request: Request) -> bool:
+    """Пароль пульта: то, что раскрывает ответ, гостям недоступно."""
+    if not OP_PASSWORD:
+        return True
+    head = request.headers.get("authorization", "")
+    if not head.lower().startswith("basic "):
+        raise HTTPException(status_code=401, detail="нужен пароль",
+                            headers={"WWW-Authenticate": 'Basic realm="Fat Lady operator"'})
+    try:
+        user, _, pw = base64.b64decode(head[6:]).decode("utf-8", "replace").partition(":")
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=401, detail="плохой заголовок") from None
+    if pw != OP_PASSWORD:
+        raise HTTPException(status_code=401, detail="неверный пароль",
+                            headers={"WWW-Authenticate": 'Basic realm="Fat Lady operator"'})
+    return True
+
+
+async def emit(event: dict) -> None:
+    dead = []
+    for ws in list(OPERATORS):
+        try:
+            await ws.send_json(event)
+        except Exception:  # noqa: BLE001
+            dead.append(ws)
+    for ws in dead:
+        OPERATORS.discard(ws)
+
+
+def get_session(sid: str) -> Session:
+    s = SESSIONS.get(sid)
+    if not s:
+        raise KeyError(sid)
+    return s
+
+
+def pick_secret(s: Session) -> dict:
+    pool = [x for x in SECRETS if x["name"] not in s.used] or SECRETS
+    return random.choice(pool)
+
+
+def new_session(mode: str = "danetki", secret: Optional[str] = None) -> Session:
+    s = Session(id=uuid.uuid4().hex[:8], mode=mode)
+    item = next((x for x in SECRETS if x["name"] == secret), None) or pick_secret(s)
+    s.secret, s.hint = item["name"], item["hint"]
+    SESSIONS[s.id] = s
+    log.info("новая сессия %s, загадано «%s»", s.id, s.secret)
+    return s
+
+
+# ---------------------------------------------------------------- модели запросов
+
+
+class StartIn(BaseModel):
+    mode: str = "danetki"
+    secret: Optional[str] = None
+
+
+class TextIn(BaseModel):
+    session_id: str
+    text: str
+
+
+class EventIn(BaseModel):
+    session_id: str
+    kind: str
+    detail: str = ""
+
+
+class SettingsIn(BaseModel):
+    patch: dict
+
+
+class TtsIn(BaseModel):
+    text: str
+
+
+# ---------------------------------------------------------------- страницы
+
+
+@app.get("/")
+async def kiosk():
+    return FileResponse(STATIC / "kiosk.html")
+
+
+@app.get("/operator")
+async def operator_page():
+    return FileResponse(STATIC / "operator.html")
+
+
+@app.get("/api/version")
+async def version():
+    p = APP_DIR / "version.json"
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return {"version": "dev", "sha": "nogit", "built_at": ""}
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "key": bool(KEY), "model": "v2", "tts_cached": len(list(TTS_CACHE.glob("*.wav"))),
+            "sessions": len(SESSIONS), "operators": len(OPERATORS)}
+
+
+@app.get("/api/models")
+async def models():
+    return {"stt": STT_MODELS, "judge": JUDGE_MODELS, "voices": VOICES}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return {"settings": SETTINGS, "defaults": DEFAULTS, "models": {
+        "stt": [m["id"] for m in STT_MODELS], "judge": [m["id"] for m in JUDGE_MODELS],
+        "voices": VOICES}, "filler_pool": list(FILLERS)}
+
+
+@app.post("/api/settings", dependencies=[Depends(op_guard)])
+async def set_settings(body: SettingsIn):
+    changed = {}
+    for k, v in body.patch.items():
+        if k not in DEFAULTS:
+            continue
+        if k in LIMITS:
+            lo, hi = LIMITS[k]
+            v = max(lo, min(hi, float(v)))
+        SETTINGS[k] = v
+        changed[k] = v
+    log.info("настройки: %s", changed)
+    await emit({"type": "settings", "settings": SETTINGS})
+    return {"ok": True, "settings": SETTINGS}
+
+
+@app.get("/api/secrets", dependencies=[Depends(op_guard)])
+async def secrets():
+    return [x["name"] for x in SECRETS]
+
+
+@app.get("/api/sessions", dependencies=[Depends(op_guard)])
+async def sessions_list():
+    items = sorted(SESSIONS.values(), key=lambda x: x.created, reverse=True)[:8]
+    return [x.public(True) for x in items]
+
+
+# ---------------------------------------------------------------- игра
+
+
+@app.post("/api/start")
+async def start(body: StartIn):
+    s = new_session(body.mode, body.secret)
+    greeting = "Я загадала. Спрашивай, милочка, да не стесняйся."
+    audio = None
+    path, _ = await synthesize(greeting)
+    if path:
+        audio = f"/api/audio/{path.name}"
+    s.state = "listening"
+    out = {"session": s.public(), "operator": s.public(True), "greeting": greeting,
+           "audio": audio, "settings": SETTINGS, "fillers": list(FILLERS)}
+    await emit({"type": "start", "operator": s.public(True), "session": s.public()})
+    return out
+
+
+@app.get("/api/audio/{name}")
+async def audio_file(name: str):
+    p = (TTS_CACHE / name).resolve()
+    if not str(p).startswith(str(TTS_CACHE.resolve())) or not p.exists():
+        return JSONResponse({"error": "нет файла"}, status_code=404)
+    return FileResponse(p, media_type="audio/wav")
+
+
+async def _answer(s: Session, question: str, stt_ms: int, stt_model: str) -> dict:
+    t_judge = time.time()
+    res, judge_model, judge_sec = await judge(s.secret, s.hint, question)
+    verdict, reply = res["verdict"], res["reply"]
+    t_tts = time.time()
+    path, tts_sec = await synthesize(reply)
+    audio = f"/api/audio/{path.name}" if path else None
+
+    s.asked += 1
+    s.last_heard, s.last_verdict, s.last_reply = question, verdict, reply
+    s.last_stt_ms = int(stt_ms * 1000)
+    s.last_judge_ms = int(judge_sec * 1000)
+    s.last_tts_ms = int(tts_sec * 1000)
+    s.state = "answering"
+    if says_secret(question, s.secret):
+        s.solved = True
+    s.log.append({"q": question, "v": verdict, "r": reply, "t": time.time()})
+
+    out = {"heard": question, "verdict": verdict, "reply": reply, "audio": audio,
+           "solved": s.solved, "asked": s.asked,
+           "timings": {"stt_ms": s.last_stt_ms, "judge_ms": s.last_judge_ms,
+                       "tts_ms": s.last_tts_ms},
+           "models": {"stt": stt_model, "judge": judge_model},
+           "session": s.public(True)}
+    await emit({"type": "turn", "operator": s.public(True), **out})
+    return out
+
+
+@app.post("/api/ask")
+async def ask(session_id: str = Form(...), audio: UploadFile = File(...)):
+    try:
+        s = get_session(session_id)
+    except KeyError:
+        return JSONResponse({"error": "сессия не найдена"}, status_code=404)
+    raw = await audio.read()
+    s.state = "thinking"
+    await emit({"type": "client", "kind": "thinking", "detail": "", "operator": s.public(True)})
+    try:
+        wav = _to_wav(raw)
+    except Exception as e:  # noqa: BLE001
+        log.warning("не разобрал аудио: %s", e)
+        return JSONResponse({"error": "аудио не читается"}, status_code=400)
+    heard, model, sec = await transcribe(wav)
+    if not heard:
+        s.state = "listening"
+        return {"heard": "", "verdict": "unknown", "reply": "", "audio": None,
+                "solved": False, "asked": s.asked, "empty": True,
+                "timings": {"stt_ms": int(sec * 1000), "judge_ms": 0, "tts_ms": 0},
+                "models": {"stt": model, "judge": ""}, "session": s.public(True)}
+    return await _answer(s, heard, sec, model)
+
+
+@app.post("/api/text")
+async def ask_text(body: TextIn):
+    try:
+        s = get_session(body.session_id)
+    except KeyError:
+        return JSONResponse({"error": "сессия не найдена"}, status_code=404)
+    return await _answer(s, body.text.strip(), 0.0, "text")
+
+
+@app.post("/api/tts")
+async def tts(body: TtsIn):
+    path, sec = await synthesize(body.text)
+    if not path:
+        return JSONResponse({"error": "озвучка не удалась"}, status_code=502)
+    return {"audio": f"/api/audio/{path.name}", "sec": round(sec, 2)}
+
+
+@app.post("/api/next", dependencies=[Depends(op_guard)])
+async def next_round(body: TextIn):
+    try:
+        s = get_session(body.session_id)
+    except KeyError:
+        return JSONResponse({"error": "сессия не найдена"}, status_code=404)
+    if s.secret:
+        s.used.append(s.secret)
+    if s.solved:
+        s.passed += 1
+    item = pick_secret(s)
+    s.secret, s.hint = item["name"], item["hint"]
+    s.asked, s.solved, s.state = 0, False, "listening"
+    log.info("сессия %s: новый секрет «%s», прошло %d", s.id, s.secret, s.passed)
+    await emit({"type": "round", "operator": s.public(True)})
+    return {"ok": True, "session": s.public(True), "passed": s.passed}
+
+
+@app.post("/api/event")
+async def client_event(body: EventIn):
+    try:
+        s = get_session(body.session_id)
+    except KeyError:
+        return {"ok": False}
+    if body.kind in ("idle", "listening", "recording", "thinking", "answering", "error"):
+        s.state = body.kind
+    await emit({"type": "client", "kind": body.kind, "detail": body.detail[:200],
+                "ts": time.time(), "operator": s.public(True)})
+    return {"ok": True}
+
+
+@app.post("/api/operator/ping", dependencies=[Depends(op_guard)])
+async def operator_ping(body: TextIn):
+    """Пульт берёт управление: выбрать сессию, задать секрет."""
+    try:
+        s = get_session(body.session_id)
+    except KeyError:
+        return JSONResponse({"error": "нет сессии"}, status_code=404)
+    if body.text:
+        s.secret = body.text
+        item = next((x for x in SECRETS if x["name"] == body.text), None)
+        s.hint = item["hint"] if item else ""
+        s.asked, s.solved = 0, False
+    await emit({"type": "operator_set", "operator": s.public(True)})
+    return {"ok": True, "session": s.public(True)}
+
+
+@app.websocket("/ws/_all")
+async def ws_all(websocket: WebSocket):
+    await websocket.accept()
+    OPERATORS.add(websocket)
+    latest = max(SESSIONS.values(), key=lambda x: x.created) if SESSIONS else None
+    try:
+        await websocket.send_json({"type": "hello_all", "settings": SETTINGS,
+                                   "operator": latest.public(True) if latest else None})
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        OPERATORS.discard(websocket)
+
+
+@app.websocket("/ws/{sid}")
+async def ws_session(sid: str, websocket: WebSocket):
+    await websocket.accept()
+    s = SESSIONS.get(sid)
+    if not s:
+        await websocket.close()
+        return
+    s.clients.add(websocket)
+    try:
+        await websocket.send_json({"type": "hello", "session": s.public(), "operator": s.public(True)})
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        s.clients.discard(websocket)
+
+
+@app.on_event("startup")
+async def startup():
+    log.info("старт v2: ключ %s, STT %s, судья %s",
+             "есть" if KEY else "НЕТ", SETTINGS["stt_model"], SETTINGS["judge_model"])
+    if KEY:
+        try:
+            await ensure_fillers()
+            log.info("филлеры готовы: %d", len(list(TTS_CACHE.glob("f*.wav"))))
+        except Exception as e:  # noqa: BLE001
+            log.warning("филлеры не собрались: %s", e)
