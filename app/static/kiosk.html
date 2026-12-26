@@ -462,6 +462,7 @@ async function boot(){
 }
 
 $('#go').onclick = async () => {
+  const startBox = $('#start'), hint = startBox.querySelector('p');
   try{ initAudioGraph(); }catch(e){}
   const test = new URLSearchParams(location.search).get('test');
   if(test){
@@ -472,11 +473,21 @@ $('#go').onclick = async () => {
     await handleUtterance(blob);
     return;
   }
-  await ensureMic();
-  try{ await micCtx.resume(); }catch(e){}
-  await boot();
-  vadTimer = setInterval(vadTick, 60);
-  setInterval(checkNet, 20000);
+  try{
+    await ensureMic();
+    try{ await micCtx.resume(); }catch(e){}
+    await boot();
+    vadTimer = setInterval(vadTick, 60);
+    setInterval(checkNet, 20000);
+  }catch(e){
+    // без микрофона играть нельзя — говорим об этом прямо, а не молчим на кнопке
+    startBox.style.display = '';
+    const why = e && e.name === 'NotAllowedError' ? 'доступ запрещён в браузере'
+              : e && e.name === 'NotFoundError' ? 'устройство записи не найдено'
+              : (e && e.name) || 'неизвестная ошибка';
+    hint.textContent = 'Микрофон не включился: ' + why + '. Разрешите доступ и нажмите снова.';
+    $('#go').textContent = 'Попробовать снова';
+  }
 };
 
 /* отладка подписей без микрофона: /?demo */
