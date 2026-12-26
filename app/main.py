@@ -67,9 +67,9 @@ JUDGE_MODELS = [
 VOICES = ["nova", "shimmer", "coral", "sage"]
 
 LOCAL_STT_MODELS = [
-    {"id": "base", "note": "в образе, ~150 МБ, 1.5-3 с"},
-    {"id": "tiny", "note": "быстрее, но путает слова"},
-    {"id": "small", "note": "точнее, но 3-6 с, докачивается"},
+    {"id": "base", "note": "в образе, ~2-3 с, средняя точность"},
+    {"id": "tiny", "note": "в образе, ~2 с, путает слова"},
+    {"id": "small", "note": "в образе, 13 с на этом CPU — для игры слишком медленно"},
 ]
 
 DEFAULTS = {
