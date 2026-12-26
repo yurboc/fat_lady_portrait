@@ -36,6 +36,8 @@
   .tm{opacity:.45;margin-right:8px}
   .kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:14px}
   .kv b{font-weight:400;color:#ffe9bd}
+  @keyframes flash{0%{background:#4a3a1c}100%{background:transparent}}
+  .flash{animation:flash 1.2s ease-out;border-radius:4px}
   .pill{display:inline-block;background:#241c14;border:1px solid #3a2e20;border-radius:999px;
     padding:2px 9px;font-size:12px;color:#b9a888;margin:2px 4px 2px 0}
 </style></head>
@@ -180,11 +182,34 @@ function renderProvider(p){
   }
 }
 
+let lastSecret = '';
+
+/* выпадающий список должен показывать именно текущую загадку */
+function syncSecretPick(secret){
+  if(!secret) return;
+  const sel = $('#secretPick');
+  const has = [...sel.options].some(o => o.value === secret);
+  if(!has){
+    const o = document.createElement('option');
+    o.value = secret; o.textContent = secret;
+    sel.append(o);
+  }
+  sel.value = secret;
+}
+
 function render(op){
   if(!op) return;
   if(op.id) $('#sid').textContent = op.id;
   setState(op.state);
-  if(op.secret) $('#secret').textContent = op.secret;
+  if(op.secret){
+    const el = $('#secret');
+    if(lastSecret && lastSecret !== op.secret){
+      el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+    }
+    lastSecret = op.secret;
+    el.textContent = op.secret;
+    syncSecretPick(op.secret);
+  }
   $('#passed').textContent = op.passed ?? 0;
   $('#asked').textContent = op.asked ?? 0;
   if(op.last_heard !== undefined) $('#heard').textContent = op.last_heard || '—';
