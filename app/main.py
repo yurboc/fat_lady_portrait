@@ -669,6 +669,20 @@ def _token_ok(value: Optional[str]) -> bool:
     return bool(OP_TOKEN) and bool(value) and value == OP_TOKEN
 
 
+def is_operator(request: Request) -> bool:
+    """Мягкая проверка: тот же ключ или пароль, но без 401 — для выдачи снимка с ответом."""
+    if _token_ok(request.headers.get("x-operator-token")) or _token_ok(request.query_params.get("key")):
+        return True
+    head = request.headers.get("authorization", "")
+    if head.lower().startswith("basic ") and OP_PASSWORD:
+        try:
+            _, _, pw = base64.b64decode(head[6:]).decode("utf-8", "replace").partition(":")
+            return pw == OP_PASSWORD
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
 def op_guard(request: Request) -> bool:
     """Пароль или ключ из ссылки: то, что раскрывает ответ, гостям недоступно."""
     if not OP_PASSWORD and not OP_TOKEN:
@@ -843,12 +857,13 @@ async def sessions_list():
 
 
 @app.post("/api/start")
-async def start(body: StartIn):
+async def start(body: StartIn, request: Request):
     s = new_session(body.mode, body.secret)
     greeting = "Я загадала. Спрашивай."
     audio = "/static/answers/greeting.wav"
     s.state = "listening"
-    out = {"session": s.public(), "operator": s.public(True), "greeting": greeting,
+    out = {"session": s.public(), "operator": s.public(True) if is_operator(request) else None,
+           "greeting": greeting,
            "audio": audio, "settings": SETTINGS,
            "filler_audio": "/static/answers/filler.wav"}
     await emit({"type": "start", "operator": s.public(True), "session": s.public()})
@@ -947,7 +962,7 @@ async def tts(body: TtsIn):
 
 
 @app.post("/api/next")
-async def next_round(body: TextIn):
+async def next_round(body: TextIn, request: Request):
     try:
         s = get_session(body.session_id)
     except KeyError:
@@ -961,7 +976,8 @@ async def next_round(body: TextIn):
     s.asked, s.solved, s.state = 0, False, "listening"
     log.info("сессия %s: новый секрет «%s», прошло %d", s.id, s.secret, s.passed)
     await emit({"type": "round", "operator": s.public(True)})
-    return {"ok": True, "session": s.public(), "passed": s.passed}
+    fresh = s.public(True) if is_operator(request) else s.public()
+    return {"ok": True, "session": fresh, "passed": s.passed}
 
 
 @app.post("/api/event")
