@@ -705,6 +705,7 @@ async def operator_ping(body: TextIn):
 
 
 @app.websocket("/ws/_all")
+@app.websocket("/live")          # /live не закрыт basic auth nginx: пульт входит по ключу
 async def ws_all(websocket: WebSocket, key: Optional[str] = None):
     if (OP_PASSWORD or OP_TOKEN) and not _token_ok(key):
         head = websocket.headers.get("authorization", "")

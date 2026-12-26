@@ -239,7 +239,7 @@ $('#nextBtn').onclick = async () => {
 function connect(){
   $('#ws').textContent = '…';
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const wsUrl = `${proto}://${location.host}/ws/_all` + (KEY ? `?key=${encodeURIComponent(KEY)}` : '');
+  const wsUrl = `${proto}://${location.host}/live` + (KEY ? `?key=${encodeURIComponent(KEY)}` : '');
   const ws = new WebSocket(wsUrl);
   ws.onopen = () => { $('#ws').textContent = 'ok'; };
   ws.onclose = () => { $('#ws').textContent = 'нет'; setState('idle'); setTimeout(connect, 2000); };
