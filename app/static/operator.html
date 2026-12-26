@@ -74,7 +74,14 @@
     <div class="muted">настройки (применяются сразу, киоск подхватывает со следующего ответа)</div>
     <div class="grid3">
       <div>
-        <label>распознавание речи</label>
+        <label>движок распознавания</label>
+        <select id="sttEngine">
+          <option value="cloud">облако (OpenRouter)</option>
+          <option value="local">локально на сервере (whisper)</option>
+        </select>
+        <label>локальная модель</label>
+        <select id="sttLocalModel"></select>
+        <label>облачная модель распознавания</label>
         <select id="sttModel"></select>
         <label>резервная модель распознавания</label>
         <select id="sttFallback"></select>
@@ -126,7 +133,8 @@ const HDR = KEY ? {'X-Operator-Token': KEY} : {};
 
 let sid = localStorage.getItem('fl_session') || null;
 let lastAudio = null;
-let MODELS = {stt: [], judge: [], voices: []};
+let MODELS = {stt: [], local_stt: [], judge: [], voices: []};
+let LOCAL_NOTE = {};
 let SCORES = {stt: {}, judge: {}};
 
 const STATE_TEXT = {idle:'простой', listening:'● слушаю', recording:'🎤 гость говорит',
@@ -193,6 +201,11 @@ async function loadSettings(){
   const fill = (sel, list, cur, scores) => {
     sel.innerHTML = list.map(id => `<option value="${id}" ${id===cur?'selected':''}>${id}${scores&&scores[id]?` — ${scores[id]}`:''}</option>`).join('');
   };
+  MODELS.local_stt = (m.local_stt || []).map(x => x.id);
+  LOCAL_NOTE = {};
+  for(const x of (m.local_stt || [])) LOCAL_NOTE[x.id] = x.note;
+  fill($('#sttLocalModel'), MODELS.local_stt, d.settings.stt_local_model, LOCAL_NOTE);
+  $('#sttEngine').value = d.settings.stt_engine || 'cloud';
   fill($('#sttModel'), MODELS.stt, d.settings.stt_model, SCORES.stt);
   fill($('#sttFallback'), MODELS.stt, d.settings.stt_fallback, SCORES.stt);
   fill($('#judgeModel'), MODELS.judge, d.settings.judge_model, SCORES.judge);
@@ -211,6 +224,8 @@ $('#thr').oninput = e => $('#thrVal').textContent = e.target.value;
 
 $('#save').onclick = async () => {
   const patch = {
+    stt_engine: $('#sttEngine').value,
+    stt_local_model: $('#sttLocalModel').value,
     stt_model: $('#sttModel').value, stt_fallback: $('#sttFallback').value,
     judge_model: $('#judgeModel').value, judge_fallback: $('#judgeFallback').value,
     tts_voice: $('#ttsVoice').value,
@@ -221,7 +236,7 @@ $('#save').onclick = async () => {
     headers:{'Content-Type':'application/json', ...HDR}, body: JSON.stringify({patch})});
   const d = await r.json();
   $('#saveMsg').textContent = d.ok ? 'сохранено' : 'не применилось';
-  feedPush('settings', `STT ${d.settings.stt_model}, судья ${d.settings.judge_model}, голос ${d.settings.tts_voice}`);
+  feedPush('settings', `STT ${d.settings.stt_engine === 'local' ? 'локально/' + d.settings.stt_local_model : d.settings.stt_model}, судья ${d.settings.judge_model}, голос ${d.settings.tts_voice}`);
   setTimeout(()=>$('#saveMsg').textContent='', 2500);
 };
 

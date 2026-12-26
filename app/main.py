@@ -66,7 +66,15 @@ JUDGE_MODELS = [
 
 VOICES = ["nova", "shimmer", "coral", "sage"]
 
+LOCAL_STT_MODELS = [
+    {"id": "base", "note": "в образе, ~150 МБ, 1.5-3 с"},
+    {"id": "tiny", "note": "быстрее, но путает слова"},
+    {"id": "small", "note": "точнее, но 3-6 с, докачивается"},
+]
+
 DEFAULTS = {
+    "stt_engine": "cloud",            # cloud | local
+    "stt_local_model": "base",
     "stt_model": "google/gemini-3.7-flash",
     "stt_fallback": "qwen/qwen3.8-omni-flash",
     "judge_model": "anthropic/claude-sonnet-5.6",
@@ -301,8 +309,47 @@ async def _stt_once(wav: bytes, model: str) -> tuple[str, float]:
     return txt, time.time() - t0
 
 
+_local_models: dict = {}
+_local_lock = asyncio.Lock()
+
+
+def _whisper(name: str):
+    """Ленивая загрузка faster-whisper: модель в образе, распознавание на CPU."""
+    m = _local_models.get(name)
+    if m is None:
+        from faster_whisper import WhisperModel
+        m = WhisperModel(name, device="cpu", compute_type="int8",
+                         download_root=os.getenv("HF_HOME", "/models"))
+        _local_models[name] = m
+    return m
+
+
+async def transcribe_local(wav: bytes, name: str) -> tuple[str, float]:
+    def run():
+        model = _whisper(name)
+        segs, _ = model.transcribe(io.BytesIO(wav), language="ru", beam_size=1,
+                                   vad_filter=False, condition_on_previous_text=False)
+        return " ".join(x.text.strip() for x in segs).strip()
+
+    t0 = time.time()
+    async with _local_lock:                 # CPU один, параллельные запросы не ускоряют
+        txt = await asyncio.to_thread(run)
+    return txt, time.time() - t0
+
+
 async def transcribe(wav: bytes) -> tuple[str, str, float]:
-    """Возвращает (текст, какой моделью, секунды). При пустоте — резервная модель."""
+    """Возвращает (текст, какой моделью, секунды)."""
+    if SETTINGS["stt_engine"] == "local":
+        name = SETTINGS["stt_local_model"]
+        try:
+            txt, dt = await transcribe_local(wav, name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("локальное распознавание %s не вышло: %s", name, e)
+            txt, dt = "", 0.0
+        if txt:
+            log.info("распознано локально (%s, %.1f c): %s", name, dt, txt)
+            return txt, f"local/{name}", dt
+        log.warning("локальное распознавание пусто — пробую облако")
     order = [SETTINGS["stt_model"]] + [m for m in (SETTINGS["stt_fallback"],) if m != SETTINGS["stt_model"]]
     for model in order:
         try:
@@ -314,6 +361,15 @@ async def transcribe(wav: bytes) -> tuple[str, str, float]:
             log.info("распознано (%s, %.1f c): %s", model, dt, txt)
             return txt, model, dt
         log.warning("распознавание %s вернуло пустоту", model)
+    # облако не помогло — последняя попытка локальной моделью
+    try:
+        txt, dt = await transcribe_local(wav, SETTINGS["stt_local_model"])
+        if txt:
+            log.info("распознано локально как фолбэк (%s, %.1f c): %s",
+                     SETTINGS["stt_local_model"], dt, txt)
+            return txt, f"local/{SETTINGS['stt_local_model']}", dt
+    except Exception:  # noqa: BLE001
+        pass
     return "", order[0], 0.0
 
 
@@ -662,14 +718,15 @@ async def provider_check():
 
 @app.get("/api/models")
 async def models():
-    return {"stt": STT_MODELS, "judge": JUDGE_MODELS, "voices": VOICES}
+    return {"stt": STT_MODELS, "local_stt": LOCAL_STT_MODELS,
+            "judge": JUDGE_MODELS, "voices": VOICES}
 
 
 @app.get("/api/settings")
 async def get_settings():
     return {"settings": SETTINGS, "defaults": DEFAULTS, "models": {
         "stt": [m["id"] for m in STT_MODELS], "judge": [m["id"] for m in JUDGE_MODELS],
-        "voices": VOICES}, "filler_pool": list(FILLERS),
+        "local_stt": [m["id"] for m in LOCAL_STT_MODELS], "voices": VOICES}, "filler_pool": list(FILLERS),
         "long_filler_pool": list(LONG_FILLERS)}
 
 
@@ -896,6 +953,11 @@ async def ws_session(sid: str, websocket: WebSocket):
 async def startup():
     log.info("старт v2: ключ %s, STT %s, судья %s",
              "есть" if KEY else "НЕТ", SETTINGS["stt_model"], SETTINGS["judge_model"])
+    try:
+        await asyncio.to_thread(_whisper, SETTINGS["stt_local_model"])
+        log.info("локальная модель %s загружена", SETTINGS["stt_local_model"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("локальная модель не загрузилась: %s", e)
     await check_provider()
     asyncio.create_task(provider_watchdog())
     if KEY:
