@@ -161,6 +161,34 @@ FILLERS = {
     "s35": "Ещё немного терпения.",
 }
 
+# все реплики игры предзаписаны: в бою работает только распознавание и судья
+ANSWERS = {
+    "filler": "Погоди, дай подумать.",
+    "greeting": "Я загадала. Спрашивай.",
+    "yes1": "Да.",
+    "yes2": "Верно.",
+    "yes3": "Всё так.",
+    "no1": "Нет.",
+    "no2": "Неверно.",
+    "no3": "Не так.",
+    "unclear": "Не расслышала. Повтори.",
+    "open_q": "Только вопросы на «да» и «нет».",
+    "meaningless": "Это не имеет значения.",
+    "solved": "Надо же, угадал! Проходи, не задерживайся.",
+    "wrong_guess": "Нет, я загадала не это. Попробуй ещё.",
+}
+INTENT_AUDIO = {
+    "yes": ["yes1", "yes2", "yes3"],
+    "no": ["no1", "no2", "no3"],
+    "unclear": ["unclear"],
+    "open_question": ["open_q"],
+    "meaningless": ["meaningless"],
+    "solved": ["solved"],
+    "wrong_guess": ["wrong_guess"],
+}
+ANSWERS_DIR = STATIC / "answers"
+ANSWERS_DIR.mkdir(parents=True, exist_ok=True)
+
 # реплики «нет связи»: лежат в static/offline, чтобы звучать даже когда провайдер недоступен
 OFFLINE = {
     "off_no_key": "Ах, милочка, меня забыли подключить к миру. Позови ведущего: пусть проверит ключ.",
@@ -170,29 +198,32 @@ OFFLINE = {
 OFFLINE_DIR = STATIC / "offline"
 OFFLINE_DIR.mkdir(parents=True, exist_ok=True)
 
-JUDGE_SYSTEM = """Ты — Толстая дама, портрет-страж входа в гостиную Гриффиндора. Играешь с гостем в данетки:
-гость задаёт вопросы, ты отвечаешь на них короткой живой репликой.
+JUDGE_SYSTEM = """Ты — Толстая дама, портрет-страж входа в гостиную Гриффиндора. Играешь в данетки:
+гость угадывает объект, задавая вопросы, на которые можно ответить «да» или «нет».
 
 Загаданный объект: «{secret}» (подсказка для тебя: {hint}).
 
+Твоя задача — отнести реплику гостя к одной категории. Отвечай ТОЛЬКО JSON:
+{{"intent": "one_of", "note": "короткое пояснение"}}
+
+Категории:
+1. yes — реплика содержит верное утверждение об объекте («Это одежда?», «Оно из ткани?»).
+2. no — утверждение неверно («Это живое существо?», «Его носят на голове?»).
+3. wrong_guess — гость ПРЕДЛАГАЕТ конкретный вариант ответа, и этот вариант не тот
+   («Это Добби?», «Может, это шляпа?»). Отличается от no тем, что назван другой предмет.
+4. solved — гость назвал именно загаданный объект или его общепринятое название.
+5. open_question — вопрос не в форме «да/нет»: «расскажи о нём», «что это», «какого оно цвета»,
+   «дай подсказку», «сколько ему лет».
+6. unclear — это обрывок фразы, бормотание, шум распознавания или пустая болтовня,
+   из которой нельзя понять вопрос.
+7. meaningless — вопрос не про игру и не требует ответа по существу: «как дела», «ты красивая»,
+   «сколько тебе лет», «ты устала».
+
 Правила:
-1. Про любой вопрос об объекте решай строго: yes — утверждение верно для объекта,
-   no — неверно, unknown — проверить невозможно либо вопрос не об объекте.
-2. reply — живая реплика в характере: ироничная, величественная, чуть ворчливая дама.
-   Одно-два предложения, до 120 символов. Реплика обязана соответствовать вердикту.
-   Никаких шаблонов: каждый раз своими словами.
-3. На вопрос не по теме (о тебе, о самочувствии, комплименты, болтовня) — verdict=unknown,
-   reply — достойный светский ответ в характере.
-3а. Реплика ОБЯЗАНА заканчиваться однозначным ответом одним словом: для yes — «Да.», «Верно.»
-   или «Правильно.»; для no — «Нет.», «Не он.», «Не это.», «Не она.»; для unknown — «Не знаю.»
-   Сначала живая фраза, последним словом — ответ. Пример: «Шляпницей меня ещё не называли. Нет.»
-3б. Если гость просит назвать ответ, подсказать или спрашивает не в форме да/нет — verdict=unknown,
-   reply заканчивается «Не знаю.» и содержит мысль: вопросы только «да» или «нет».
-4. Если услышанное — обрывок, бормотание, шум распознавания, а не вопрос, — verdict=unknown,
-   и reply просит повторить.
-5. НИКОГДА не называй объект, его части и однокоренные слова, даже если гость угадал.
-   На просьбу назвать ответ — verdict=unknown с шутливым отказом.
-6. Ответ — только JSON: {{"verdict":"yes|no|unknown","reply":"..."}}"""
+- НИКОГДА не называй объект и однокоренные слова.
+- Если сомневаешься между yes и no — выбирай тот вариант, который честнее по факту.
+- Если гость просит назвать ответ — это open_question.
+- Никаких рассуждений в ответе, только JSON."""
 
 
 # ---------------------------------------------------------------- провайдер
@@ -384,9 +415,7 @@ def _parse_json(txt: str) -> Optional[dict]:
         d = json.loads(m.group(0))
     except Exception:  # noqa: BLE001
         return None
-    if d.get("verdict") not in ("yes", "no", "unknown"):
-        return None
-    if not d.get("reply"):
+    if d.get("intent") not in INTENT_AUDIO:
         return None
     return d
 
@@ -435,13 +464,9 @@ async def judge(secret: str, hint: str, question: str) -> tuple[dict, str, float
             log.warning("судья %s дал неразборчивый ответ (%s): %s",
                         model, d["choices"][0].get("finish_reason"), txt[:120])
             continue
-        reply = parsed["reply"].strip().strip('"')
-        reply = _ensure_answer_word(reply, parsed["verdict"])
-        if says_secret(reply, secret):          # страховка от раскрытия
-            reply = FALLBACK_REPLY[parsed["verdict"]]
-        return {"verdict": parsed["verdict"], "reply": reply}, model, time.time() - t0
-    verdict = "unknown"
-    return {"verdict": verdict, "reply": FALLBACK_REPLY[verdict]}, order[0], 0.0
+        return {"intent": parsed["intent"], "note": str(parsed.get("note", ""))[:80]}, \
+               model, time.time() - t0
+    return {"intent": "unclear", "note": "модель не ответила"}, order[0], 0.0
 
 
 # ---------------------------------------------------------------- озвучка
@@ -518,6 +543,18 @@ async def _check_audio(path: Path, text: str) -> float:
     if not ref:
         return 1.0
     return len(ref & got) / len(ref)
+
+
+async def ensure_answers() -> None:
+    """Все реплики игры — предзаписанные: в бою не тратим время на синтез."""
+    for aid, text in ANSWERS.items():
+        target = ANSWERS_DIR / f"{aid}.wav"
+        if target.exists() and target.stat().st_size > 3000:
+            continue
+        path, _ = await synthesize(text)
+        if path:
+            shutil.copyfile(path, target)
+            log.info("реплика %s готова", aid)
 
 
 async def ensure_offline() -> None:
@@ -763,15 +800,12 @@ async def sessions_list():
 @app.post("/api/start")
 async def start(body: StartIn):
     s = new_session(body.mode, body.secret)
-    greeting = "Я загадала. Спрашивай, милочка, да не стесняйся."
-    audio = None
-    path, _ = await synthesize(greeting)
-    if path:
-        audio = f"/api/audio/{path.name}"
+    greeting = "Я загадала. Спрашивай."
+    audio = "/static/answers/greeting.wav"
     s.state = "listening"
     out = {"session": s.public(), "operator": s.public(True), "greeting": greeting,
            "audio": audio, "settings": SETTINGS,
-           "fillers": list(FILLERS), "long_fillers": list(LONG_FILLERS)}
+           "fillers": ["filler"], "filler_audio": "/static/answers/filler.wav"}
     await emit({"type": "start", "operator": s.public(True), "session": s.public()})
     return out
 
@@ -787,22 +821,26 @@ async def audio_file(name: str):
 async def _answer(s: Session, question: str, stt_ms: int, stt_model: str) -> dict:
     t_judge = time.time()
     res, judge_model, judge_sec = await judge(s.secret, s.hint, question)
-    verdict, reply = res["verdict"], res["reply"]
-    t_tts = time.time()
-    path, tts_sec = await synthesize(reply)
-    audio = f"/api/audio/{path.name}" if path else None
+    intent = res["intent"]
+    if says_secret(question, s.secret):
+        intent = "solved"                      # назвал ответ — никаких сомнений
+    judge_sec = time.time() - t_judge
+    variant = random.choice(INTENT_AUDIO.get(intent, ["unclear"]))
+    audio = f"/static/answers/{variant}.wav"
+    tts_sec = 0.0
 
     s.asked += 1
-    s.last_heard, s.last_verdict, s.last_reply = question, verdict, reply
+    s.last_heard, s.last_verdict, s.last_reply = question, intent, variant
     s.last_stt_ms = int(stt_ms * 1000)
     s.last_judge_ms = int(judge_sec * 1000)
     s.last_tts_ms = int(tts_sec * 1000)
     s.state = "answering"
-    if says_secret(question, s.secret):
+    if intent == "solved":
         s.solved = True
-    s.log.append({"q": question, "v": verdict, "r": reply, "t": time.time()})
+    s.log.append({"q": question, "v": intent, "r": variant, "t": time.time()})
 
-    out = {"heard": question, "verdict": verdict, "reply": reply, "audio": audio,
+    out = {"heard": question, "intent": intent, "verdict": intent, "reply": variant,
+           "note": res.get("note", ""), "audio": audio,
            "solved": s.solved, "asked": s.asked,
            "timings": {"stt_ms": s.last_stt_ms, "judge_ms": s.last_judge_ms,
                        "tts_ms": s.last_tts_ms},
@@ -829,7 +867,8 @@ async def ask(session_id: str = Form(...), audio: UploadFile = File(...)):
     heard, model, sec = await transcribe(wav)
     if not heard:
         s.state = "listening"
-        return {"heard": "", "verdict": "unknown", "reply": "", "audio": None,
+        return {"heard": "", "verdict": "unclear", "intent": "unclear", "reply": "unclear",
+                "audio": "/static/answers/unclear.wav",
                 "solved": False, "asked": s.asked, "empty": True,
                 "timings": {"stt_ms": int(sec * 1000), "judge_ms": 0, "tts_ms": 0},
                 "models": {"stt": model, "judge": ""}, "session": s.public(True)}
@@ -962,6 +1001,7 @@ async def startup():
     asyncio.create_task(provider_watchdog())
     if KEY:
         try:
+            await ensure_answers()
             await ensure_offline()
             await ensure_fillers()
             log.info("филлеры готовы: %d", len(list(TTS_CACHE.glob("*.wav"))))

@@ -258,24 +258,18 @@ function play(el, url){
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ================= состояние игры ================= */
-let FILLERS = ['f1','f2','f3','f4','f5','f6'];
-let LONG_FILLERS = [];      // первый филлер длинный и осмысленный: ожидание всё равно есть
+let FILLER_AUDIO = '/static/answers/filler.wav';   // единственный филлер: «погоди, дай подумать»
 let fillerBusy = false;
 
-function fillerUrl(id){ return `/api/audio/${id}.wav`; }
+function fillerUrl(){ return FILLER_AUDIO; }
 
 /* говорим филлеры один за другим, пока ответ не готов: пауз не бывает */
 let answerReady = false;
 async function fillerLoop(){
-  // сначала одна длинная реплика, потом короткие — так ожидание не выглядит пустым
-  if(LONG_FILLERS.length && !answerReady){
-    const longId = LONG_FILLERS[Math.floor(Math.random() * LONG_FILLERS.length)];
-    await play(filler, fillerUrl(longId));
-  }
-  let i = Math.floor(Math.random() * FILLERS.length);
+  // одна фраза «погоди, дай подумать»; если ответ задерживается — говорим её снова
   while(!answerReady){
-    await play(filler, fillerUrl(FILLERS[i++ % FILLERS.length]));
-    if(!answerReady) await sleep(80);
+    await play(filler, fillerUrl());
+    if(!answerReady) await sleep(120);
   }
 }
 
@@ -384,9 +378,7 @@ async function handleUtterance(blob){
 
   showHeard(data.heard || '');
   hud('♪ отвечаю');
-  showSub(data.reply || '');
   if(data.audio) await play(voice, data.audio);
-  showSub('');
 
   if(data.solved){
     await doorScene();
@@ -423,8 +415,7 @@ async function boot(){
   try{
     const st = await api('/api/start', {mode:'danetki'});
     session = st.session.id;
-    FILLERS = st.fillers && st.fillers.length ? st.fillers : FILLERS;
-    LONG_FILLERS = st.long_fillers || [];
+    if(st.filler_audio) FILLER_AUDIO = st.filler_audio;
     if(st.settings){ VAD.silenceMs = st.settings.vad_silence_ms || VAD.silenceMs;
                      VAD.thrFactor = st.settings.vad_thr_factor || VAD.thrFactor; }
     localStorage.setItem('fl_session', session);
