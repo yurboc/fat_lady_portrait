@@ -765,6 +765,11 @@ class EventIn(BaseModel):
     detail: str = ""
 
 
+class ResetIn(BaseModel):
+    session_id: str
+    secret: Optional[str] = None
+
+
 class SettingsIn(BaseModel):
     patch: dict
 
@@ -959,6 +964,24 @@ async def tts(body: TtsIn):
     if not path:
         return JSONResponse({"error": "озвучка не удалась"}, status_code=502)
     return {"audio": f"/api/audio/{path.name}", "sec": round(sec, 2)}
+
+
+@app.post("/api/reset", dependencies=[Depends(op_guard)])
+async def reset_session(body: ResetIn):
+    """Новая игра в той же сессии: слово, счётчики и история — с чистого листа."""
+    try:
+        s = get_session(body.session_id)
+    except KeyError:
+        return JSONResponse({"error": "сессия не найдена"}, status_code=404)
+    item = next((x for x in SECRETS if x["name"] == body.secret), None) or pick_secret(s)
+    s.secret, s.hint = item["name"], item["hint"]
+    s.asked, s.solved, s.passed = 0, False, 0
+    s.used, s.log = [], []
+    s.state = "listening"
+    s.last_heard = s.last_verdict = s.last_reply = ""
+    log.info("сессия %s: новая игра, загадано «%s»", s.id, s.secret)
+    await emit({"type": "round", "operator": s.public(True)})
+    return {"ok": True, "session": s.public(True)}
 
 
 @app.post("/api/next")
