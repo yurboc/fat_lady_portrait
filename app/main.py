@@ -656,6 +656,11 @@ class Session:
 SESSIONS: dict[str, Session] = {}
 OPERATORS: set = set()
 
+# ограничитель запросов: защищает ключ от случайного спама
+RL_TIMES: deque = deque()
+RL_LIMIT = int(os.getenv("RATE_LIMIT", "120"))
+RL_WINDOW = 60
+
 app = FastAPI(title="Fat Lady v2")
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
