@@ -266,16 +266,55 @@ function fillerUrl(){ return FILLER_AUDIO; }
 /* говорим филлеры один за другим, пока ответ не готов: пауз не бывает */
 let answerReady = false;
 async function fillerLoop(){
-  // одна фраза «погоди, дай подумать»; если ответ задерживается — говорим её снова
-  while(!answerReady){
-    await play(filler, fillerUrl());
-    if(!answerReady) await sleep(120);
-  }
+  // говорим филлер ровно один раз: повторять одну и ту же фразу — хуже, чем помолчать
+  if(answerReady) return;
+  await play(filler, fillerUrl());
 }
 
 /* ================= распознавание речи ================= */
 let micStream=null, micCtx=null, micAnalyser=null, micBuf=null, floor=0.02, vadTimer=null;
-let recorder=null, chunks=[], recording=false, silenceMs=0, speechMs=0;
+let recording=false, silenceMs=0, speechMs=0, recStart=0;
+
+/* ---- кольцевой буфер: держим последние 1.2 с речи, чтобы не терять начало фразы --- */
+const RING_SEC = 1.2, FRAME = 4096;
+let ring = [], captured = [], captureRate = 48000, procNode = null;
+
+function initCapture(){
+  if(procNode) return;
+  captureRate = micCtx.sampleRate;
+  const src = micCtx.createMediaStreamSource(micStream);
+  procNode = micCtx.createScriptProcessor(FRAME, 1, 1);
+  const mute = micCtx.createGain(); mute.gain.value = 0;   // без эха в динамики
+  procNode.onaudioprocess = e => {
+    const data = new Float32Array(e.inputBuffer.getChannelData(0));
+    ring.push(data);
+    const maxChunks = Math.ceil(RING_SEC * captureRate / FRAME);
+    while(ring.length > maxChunks) ring.shift();
+    if(recording) captured.push(data);
+  };
+  src.connect(procNode); procNode.connect(mute); mute.connect(micCtx.destination);
+}
+
+function encodeWav(chunks, sampleRate){
+  const len = chunks.reduce((a, c) => a + c.length, 0);
+  const buf = new ArrayBuffer(44 + len * 2);
+  const v = new DataView(buf);
+  const str = (o, s) => { for(let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + len * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, len * 2, true);
+  let off = 44;
+  for(const c of chunks){
+    for(let i = 0; i < c.length; i++){
+      const x = Math.max(-1, Math.min(1, c[i]));
+      v.setInt16(off, x < 0 ? x * 0x8000 : x * 0x7FFF, true);
+      off += 2;
+    }
+  }
+  return new Blob([buf], {type: 'audio/wav'});
+}
 let VAD = {silenceMs:900, onset:4, thrFactor:2.4, minMs:500, maxMs:15000};
 
 async function ensureMic(){
@@ -287,6 +326,7 @@ async function ensureMic(){
   micAnalyser = micCtx.createAnalyser(); micAnalyser.fftSize = 512;
   src.connect(micAnalyser);
   micBuf = new Float32Array(micAnalyser.fftSize);
+  initCapture();          // кольцевой буфер PCM для пре-ролла
 }
 
 function level(){
@@ -298,14 +338,7 @@ function level(){
 
 function startRecord(){
   showHeard('');          // новый вопрос гостя — старая строка не должна висеть
-  chunks = [];
-  recorder = new MediaRecorder(micStream, {mimeType: 'audio/webm;codecs=opus'});
-  recorder.ondataavailable = e => { if(e.data.size) chunks.push(e.data); };
-  recorder.onstop = () => {
-    const blob = new Blob(chunks, {type:'audio/webm'});
-    handleUtterance(blob);
-  };
-  recorder.start();
+  captured = ring.slice();        // пре-ролл: ~1.2 с до срабатывания триггера
   recording = true; silenceMs = 0; speechMs = 0; recStart = Date.now();
   hud('● слушаю вас');
 }
@@ -313,7 +346,10 @@ function startRecord(){
 function stopRecord(){
   if(!recording) return;
   recording = false;
-  try{ recorder.stop(); }catch(e){}
+  const parts = captured.slice();
+  captured = [];
+  if(!parts.length) return;
+  handleUtterance(encodeWav(parts, captureRate));
 }
 
 function vadTick(){
@@ -334,8 +370,6 @@ function vadTick(){
 }
 
 /* ================= главный ход ================= */
-let recStart = 0;
-
 async function handleUtterance(blob){
   if(busy || !session) return;
   busy = true;
