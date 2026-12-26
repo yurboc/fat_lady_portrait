@@ -247,7 +247,8 @@ async function loadSettings(){
   $('#maxQ').value = d.settings.max_questions;
 
   const secrets = await (await fetch('/api/secrets', {headers: HDR})).json();
-  $('#secretPick').innerHTML = secrets.map(s=>`<option>${s}</option>`).join('');
+  $('#secretPick').innerHTML = '<option value="">🎲 случайная</option>' +
+    secrets.map(s=>`<option value="${s}">${s}</option>`).join('');
 }
 
 $('#vad').oninput = e => $('#vadVal').textContent = e.target.value;
@@ -306,9 +307,12 @@ $('#replay').onclick = () => { if(lastAudio){ $('#player').src = lastAudio; $('#
 
 $('#resetBtn').onclick = async () => {
   if(!sid){ feedPush('error', 'киоск ещё не начал игру'); return; }
+  /* список синхронизирован с текущим словом, поэтому «как есть» = случайная загадка */
+  const picked = $('#secretPick').value;
+  const want = picked && picked !== lastSecret ? picked : null;
   const d = await (await fetch('/api/reset', {method:'POST',
     headers:{'Content-Type':'application/json', ...HDR},
-    body: JSON.stringify({session_id: '', secret: $('#secretPick').value || null})})).json();
+    body: JSON.stringify({session_id: '', secret: want})})).json();
   if(d.session){ sid = d.session.id; render(d.session); feedPush('start', `новая игра, загадано: ${d.session.secret}`); }
   else feedPush('error', d.error || 'не удалось');
 };
