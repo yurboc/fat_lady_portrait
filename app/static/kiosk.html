@@ -409,8 +409,25 @@ async function handleUtterance(blob){
   fd.append('session_id', session);
   fd.append('audio', blob, 'q.webm');
   let data = null;
-  const request = fetch('/api/ask', {method:'POST', body: fd}).then(r => r.json())
-    .then(d => { data = d; return d; }).catch(e => { data = {error:String(e)}; return data; });
+  const send = () => fetch('/api/ask', {method:'POST', body: fd}).then(r => {
+      if(r.status === 404) return {error: 'сессия протухла'};
+      return r.json();
+    }).catch(e => ({error:String(e)}));
+  const request = send().then(async d => {
+    if(d && d.error === 'сессия протухла'){          // контейнер перезапускали — заново знакомимся
+      try{
+        const st = await (await fetch('/api/start', {method:'POST',
+          headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode:'danetki'})})).json();
+        session = st.session.id;
+        localStorage.setItem('fl_session', session);
+        const fd2 = new FormData();
+        fd2.append('session_id', session);
+        fd2.append('audio', blob, 'q.wav');
+        d = await (await fetch('/api/ask', {method:'POST', body: fd2})).json();
+      }catch(e){}
+    }
+    data = d; return d;
+  });
 
   await request;                       // ответ готов (или ошибка)
   answerReady = true;                  // филлер договорит текущую фразу

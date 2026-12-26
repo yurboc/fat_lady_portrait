@@ -657,6 +657,7 @@ SESSIONS: dict[str, Session] = {}
 OPERATORS: set = set()
 
 # ограничитель запросов: защищает ключ от случайного спама
+CURRENT: dict = {"id": ""}          # сессия, которую ведёт киоск (одна на инсталлятор)
 RL_TIMES: deque = deque()
 RL_LIMIT = int(os.getenv("RATE_LIMIT", "120"))
 RL_WINDOW = 60
@@ -722,6 +723,16 @@ def rate_ok() -> bool:
     return True
 
 
+def resolve_session(sid: str = "") -> Session:
+    """Сессия по id, а если id пуст или протух — текущая игра."""
+    if sid and sid in SESSIONS:
+        return SESSIONS[sid]
+    cur = SESSIONS.get(CURRENT["id"])
+    if cur:
+        return cur
+    raise KeyError(sid or "current")
+
+
 def get_session(sid: str) -> Session:
     s = SESSIONS.get(sid)
     if not s:
@@ -739,6 +750,7 @@ def new_session(mode: str = "danetki", secret: Optional[str] = None) -> Session:
     item = next((x for x in SECRETS if x["name"] == secret), None) or pick_secret(s)
     s.secret, s.hint = item["name"], item["hint"]
     SESSIONS[s.id] = s
+    CURRENT["id"] = s.id
     while len(SESSIONS) > 50:                       # держим только свежие сессии
         oldest = min(SESSIONS.values(), key=lambda x: x.created)
         SESSIONS.pop(oldest.id, None)
@@ -752,11 +764,12 @@ def new_session(mode: str = "danetki", secret: Optional[str] = None) -> Session:
 class StartIn(BaseModel):
     mode: str = "danetki"
     secret: Optional[str] = None
+    fresh: bool = False          # True — завести новую игру вместо текущей
 
 
 class TextIn(BaseModel):
-    session_id: str
-    text: str
+    session_id: str = ""         # пусто — работаем с текущей игрой
+    text: str = ""
 
 
 class EventIn(BaseModel):
@@ -766,7 +779,7 @@ class EventIn(BaseModel):
 
 
 class ResetIn(BaseModel):
-    session_id: str
+    session_id: str = ""
     secret: Optional[str] = None
 
 
@@ -795,6 +808,15 @@ async def operator_page():
 async def panel_page():
     """Та же панель, но доступна по ссылке с ключом: ?key=... — без окна пароля."""
     return FileResponse(STATIC / "operator.html")
+
+
+@app.middleware("http")
+async def no_cache_pages(request: Request, call_next):
+    """Страницы не кэшируем: иначе браузер держит старый JS и кнопки «не работают»."""
+    response = await call_next(request)
+    if request.url.path in ("/", "/operator", "/panel"):
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    return response
 
 
 @app.get("/api/version")
@@ -863,7 +885,10 @@ async def sessions_list():
 
 @app.post("/api/start")
 async def start(body: StartIn, request: Request):
-    s = new_session(body.mode, body.secret)
+    if not body.fresh and CURRENT["id"] in SESSIONS and not body.secret:
+        s = SESSIONS[CURRENT["id"]]          # киоск перезапустился — игра та же
+    else:
+        s = new_session(body.mode, body.secret)
     greeting = "Я загадала. Спрашивай."
     audio = "/static/answers/greeting.wav"
     s.state = "listening"
@@ -918,7 +943,7 @@ async def _answer(s: Session, question: str, stt_ms: int, stt_model: str) -> dic
 @app.post("/api/ask")
 async def ask(session_id: str = Form(...), audio: UploadFile = File(...)):
     try:
-        s = get_session(session_id)
+        s = resolve_session(session_id)
     except KeyError:
         return JSONResponse({"error": "сессия не найдена"}, status_code=404)
     if not rate_ok():
@@ -948,7 +973,7 @@ async def ask(session_id: str = Form(...), audio: UploadFile = File(...)):
 @app.post("/api/text")
 async def ask_text(body: TextIn):
     try:
-        s = get_session(body.session_id)
+        s = resolve_session(body.session_id)
     except KeyError:
         return JSONResponse({"error": "сессия не найдена"}, status_code=404)
     if not rate_ok():
@@ -970,7 +995,7 @@ async def tts(body: TtsIn):
 async def reset_session(body: ResetIn):
     """Новая игра в той же сессии: слово, счётчики и история — с чистого листа."""
     try:
-        s = get_session(body.session_id)
+        s = resolve_session(body.session_id)
     except KeyError:
         return JSONResponse({"error": "сессия не найдена"}, status_code=404)
     item = next((x for x in SECRETS if x["name"] == body.secret), None) or pick_secret(s)
@@ -987,7 +1012,7 @@ async def reset_session(body: ResetIn):
 @app.post("/api/next")
 async def next_round(body: TextIn, request: Request):
     try:
-        s = get_session(body.session_id)
+        s = resolve_session(body.session_id)
     except KeyError:
         return JSONResponse({"error": "сессия не найдена"}, status_code=404)
     if s.secret:

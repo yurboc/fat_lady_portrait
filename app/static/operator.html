@@ -283,8 +283,8 @@ $('#resetBtn').onclick = async () => {
   if(!sid){ feedPush('error', 'киоск ещё не начал игру'); return; }
   const d = await (await fetch('/api/reset', {method:'POST',
     headers:{'Content-Type':'application/json', ...HDR},
-    body: JSON.stringify({session_id: sid, secret: $('#secretPick').value || null})})).json();
-  if(d.session){ render(d.session); feedPush('start', `новая игра, загадано: ${d.session.secret}`); }
+    body: JSON.stringify({session_id: '', secret: $('#secretPick').value || null})})).json();
+  if(d.session){ sid = d.session.id; render(d.session); feedPush('start', `новая игра, загадано: ${d.session.secret}`); }
   else feedPush('error', d.error || 'не удалось');
 };
 
@@ -292,8 +292,8 @@ $('#nextBtn').onclick = async () => {
   if(!sid) return;
   const d = await (await fetch('/api/next', {method:'POST',
     headers:{'Content-Type':'application/json', ...HDR},
-    body: JSON.stringify({session_id: sid, text: ''})})).json();
-  if(d.session) render(d.session);
+    body: JSON.stringify({session_id: '', text: ''})})).json();
+  if(d.session){ sid = d.session.id; render(d.session); }
   feedPush('round', 'загадано новое');
 };
 
