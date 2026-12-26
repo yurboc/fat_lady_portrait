@@ -166,11 +166,11 @@ ANSWERS = {
     "filler": "Погоди, дай подумать.",
     "greeting": "Я загадала. Спрашивай.",
     "yes1": "Да.",
-    "yes2": "Верно.",
-    "yes3": "Всё так.",
+    "yes2": "Верно, милочка.",
+    "yes3": "Всё так, голубчик.",
     "no1": "Нет.",
-    "no2": "Неверно.",
-    "no3": "Не так.",
+    "no2": "Неверно, милочка.",
+    "no3": "Не так, голубчик.",
     "unclear": "Не расслышала. Повтори.",
     "open_q": "Только вопросы на «да» и «нет».",
     "meaningless": "Это не имеет значения.",
@@ -552,9 +552,18 @@ async def ensure_answers() -> None:
         if target.exists() and target.stat().st_size > 3000:
             continue
         path, _ = await synthesize(text)
-        if path:
-            shutil.copyfile(path, target)
-            log.info("реплика %s готова", aid)
+        if not path:
+            continue
+        acc = await _check_audio(path, text)
+        if acc < 0.75:                     # модель добавила лишнее — переписываем
+            log.warning("реплика %s брак (%.2f), перезаписываю", aid, acc)
+            path.unlink(missing_ok=True)
+            path, _ = await synthesize(text)
+            if not path:
+                continue
+            acc = await _check_audio(path, text)
+        shutil.copyfile(path, target)
+        log.info("реплика %s готова (совпадение %.2f)", aid, acc)
 
 
 async def ensure_offline() -> None:
