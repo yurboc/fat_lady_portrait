@@ -8,8 +8,9 @@ COPY app/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # модель распознавания кладём в образ: работает без интернета и без докачки
+# сразу все локальные модели: base, tiny и small — без докачки при первом запросе
 RUN python -c "from faster_whisper import WhisperModel; \
-WhisperModel('base', device='cpu', compute_type='int8', download_root='/models')"
+[WhisperModel(m, device='cpu', compute_type='int8', download_root='/models') for m in ('tiny','base','small')]"
 
 COPY app/ .
 ENV PYTHONUNBUFFERED=1 HF_HOME=/models

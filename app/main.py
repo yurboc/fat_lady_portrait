@@ -73,7 +73,7 @@ LOCAL_STT_MODELS = [
 ]
 
 DEFAULTS = {
-    "stt_engine": "local",            # local — быстрее и не зависит от сети; cloud — точнее
+    "stt_engine": "cloud",            # cloud — точнее; local — быстрее и без сети
     "stt_local_model": "base",
     "stt_model": "google/gemini-3.7-flash",
     "stt_fallback": "qwen/qwen3.8-omni-flash",
