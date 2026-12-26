@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import deque
 import hashlib
 import io
 import json
@@ -26,7 +27,7 @@ from typing import Optional
 import httpx
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Request, UploadFile,
                      WebSocket, WebSocketDisconnect)
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -84,7 +85,6 @@ DEFAULTS = {
     "vad_silence_ms": 900,
     "vad_thr_factor": 2.4,
     "max_questions": 25,
-    "filler_min_sec": 9.0,
 }
 LIMITS = {"vad_silence_ms": (500, 2000), "vad_thr_factor": (1.5, 4.0), "max_questions": (5, 60)}
 SETTINGS = dict(DEFAULTS)
@@ -203,59 +203,6 @@ SECRETS = [
 ]
 
 # длинные филлеры: пока дама говорит, ответ уже готов
-LONG_FILLERS = {
-    "L1": "Так, посетитель. Прежде чем я отвечу, дай-ка мне собраться с мыслями: я вишу здесь "
-          "без малого четыре века, и за это время научилась не бросать слова на ветер. "
-          "Ты спрашиваешь, я взвешиваю. Не торопи старуху — терпение, милочка, украшает куда "
-          "больше, чем торопливость. Вот сейчас, ещё мгновение, и я скажу тебе всё как есть.",
-    "L2": "Ох, ну и вопросики у нынешней молодёжи. В мои времена так прямо и не спрашивали: "
-          "сначала кланялись, потом ждали позволения, и только затем открывали рот. "
-          "Но что ж с тобой делать — времена не те, рама та же. Дай мне перебрать свои "
-          "воспоминания, они у меня разложены не по полочкам, а как придётся.",
-    "L3": "Погоди-погоди, не части. Я женщина обстоятельная: сначала взвешу, потом отвечу, "
-          "и уж если отвечу — так отвечу, что не переспросишь. Ты пока переведи дыхание "
-          "и подумай, точно ли хочешь знать. А я посовещаюсь сама с собой — благо собеседник "
-          "я себе всегда находилась, за четыре-то столетия.",
-}
-
-FILLERS = {
-    "s01": "Хм. Дай-ка подумать.",
-    "s02": "Ну-ка, ну-ка.",
-    "s03": "Так, посмотрим.",
-    "s04": "Интересно, интересно.",
-    "s05": "Ох, эти современные дети.",
-    "s06": "Не торопи меня, милочка.",
-    "s07": "Я всё-таки портрет, а не справочник.",
-    "s08": "Дай мне мгновение.",
-    "s09": "Погоди, не части.",
-    "s10": "Любопытный вопрос.",
-    "s11": "Я бы даже сказала — дерзкий.",
-    "s12": "Мм-м. Ну что ж.",
-    "s13": "Припоминаю, припоминаю.",
-    "s14": "Вот-вот, ещё чуть-чуть.",
-    "s15": "Четыре века вишу, а такого не слыхивала.",
-    "s16": "Секунду, я взвешу.",
-    "s17": "Собеседник я себе всегда находилась.",
-    "s18": "Ещё мгновение, милочка.",
-    "s19": "Ах, оставь своё нетерпение.",
-    "s20": "Сейчас скажу всё, что думаю.",
-    "s21": "Дай мне собраться с мыслями.",
-    "s22": "Вот это вопрос так вопрос.",
-    "s23": "Помолчи немного, я думаю.",
-    "s24": "Не всё так просто, голубчик.",
-    "s25": "Мгновение, и я отвечу.",
-    "s26": "Тут надо пораскинуть умом.",
-    "s27": "Рама старая, а голова ещё варит.",
-    "s28": "Секундочку, не перебивай.",
-    "s29": "Хм, любопытно ты спрашиваешь.",
-    "s30": "Сейчас-сейчас, не спеши.",
-    "s31": "Я подумаю, а ты подожди.",
-    "s32": "Вопрос ясен, ответ не сразу.",
-    "s33": "Дай-ка прикину.",
-    "s34": "Ох, и задал ты задачу.",
-    "s35": "Ещё немного терпения.",
-}
-
 # все реплики игры предзаписаны: в бою работает только распознавание и судья
 ANSWERS = {
     "filler": "Погоди, дай подумать.",
@@ -515,29 +462,6 @@ def _parse_json(txt: str) -> Optional[dict]:
     return d
 
 
-ANSWER_WORDS = {
-    "yes": ("да", "верно", "правильно", "именно так", "так и есть"),
-    "no": ("нет", "не он", "не она", "не это", "не оно", "не так", "неправда"),
-    "unknown": ("не знаю", "не имею понятия", "не имею представления", "не расслышала"),
-}
-
-
-def _ensure_answer_word(reply: str, verdict: str) -> str:
-    """Реплика должна заканчиваться однозначным «да/нет», иначе гость не поймёт ответ."""
-    clean = re.sub(r"[.!…»\s]+$", "", reply)
-    words = re.findall(r"[а-яёa-z]+", clean.lower())
-    tail1 = words[-1] if words else ""
-    tail2 = " ".join(words[-2:]) if len(words) > 1 else ""
-    if any(m == tail1 or m == tail2 for m in ANSWER_WORDS.get(verdict, ())):
-        return reply
-    word = {"yes": "Да.", "no": "Нет.", "unknown": "Не знаю."}.get(verdict, "Не знаю.")
-    return f"{reply.rstrip()} {word}"
-
-
-FALLBACK_REPLY = {"yes": "Да, милочка, именно так.",
-                  "no": "Нет, дорогуша, всё совсем не так.",
-                  "unknown": "Не имею ни малейшего понятия, о чём ты."}
-
 
 async def judge(secret: str, hint: str, question: str) -> tuple[dict, str, float]:
     system = JUDGE_SYSTEM.format(secret=secret, hint=hint)
@@ -674,7 +598,7 @@ async def ensure_offline() -> None:
 
 async def ensure_fillers() -> None:
     """Длинные филлеры готовим заранее: пока дама их говорит, ответ уже считается."""
-    for fid, text in {**LONG_FILLERS, **FILLERS}.items():
+    for fid, text in {}.items():          # филлеры больше не генерируются
         p = TTS_CACHE / f"{fid}.wav"
         if p.exists() and p.stat().st_size > 8000:
             continue
@@ -769,6 +693,16 @@ async def emit(event: dict) -> None:
         OPERATORS.discard(ws)
 
 
+def rate_ok() -> bool:
+    now = time.time()
+    while RL_TIMES and now - RL_TIMES[0] > RL_WINDOW:
+        RL_TIMES.popleft()
+    if len(RL_TIMES) >= RL_LIMIT:
+        return False
+    RL_TIMES.append(now)
+    return True
+
+
 def get_session(sid: str) -> Session:
     s = SESSIONS.get(sid)
     if not s:
@@ -786,6 +720,9 @@ def new_session(mode: str = "danetki", secret: Optional[str] = None) -> Session:
     item = next((x for x in SECRETS if x["name"] == secret), None) or pick_secret(s)
     s.secret, s.hint = item["name"], item["hint"]
     SESSIONS[s.id] = s
+    while len(SESSIONS) > 50:                       # держим только свежие сессии
+        oldest = min(SESSIONS.values(), key=lambda x: x.created)
+        SESSIONS.pop(oldest.id, None)
     log.info("новая сессия %s, загадано «%s»", s.id, s.secret)
     return s
 
@@ -867,8 +804,7 @@ async def models():
 async def get_settings():
     return {"settings": SETTINGS, "defaults": DEFAULTS, "models": {
         "stt": [m["id"] for m in STT_MODELS], "judge": [m["id"] for m in JUDGE_MODELS],
-        "local_stt": [m["id"] for m in LOCAL_STT_MODELS], "voices": VOICES}, "filler_pool": list(FILLERS),
-        "long_filler_pool": list(LONG_FILLERS)}
+        "local_stt": [m["id"] for m in LOCAL_STT_MODELS], "voices": VOICES}}
 
 
 @app.post("/api/settings", dependencies=[Depends(op_guard)])
@@ -909,7 +845,7 @@ async def start(body: StartIn):
     s.state = "listening"
     out = {"session": s.public(), "operator": s.public(True), "greeting": greeting,
            "audio": audio, "settings": SETTINGS,
-           "fillers": ["filler"], "filler_audio": "/static/answers/filler.wav"}
+           "filler_audio": "/static/answers/filler.wav"}
     await emit({"type": "start", "operator": s.public(True), "session": s.public()})
     return out
 
@@ -960,6 +896,9 @@ async def ask(session_id: str = Form(...), audio: UploadFile = File(...)):
         s = get_session(session_id)
     except KeyError:
         return JSONResponse({"error": "сессия не найдена"}, status_code=404)
+    if not rate_ok():
+        return JSONResponse({"error": "слишком много запросов, подождите минуту"}, status_code=429,
+                            headers={"Retry-After": "60"})
     raw = await audio.read()
     s.state = "thinking"
     await emit({"type": "client", "kind": "thinking", "detail": "", "operator": s.public(True)})
@@ -976,7 +915,9 @@ async def ask(session_id: str = Form(...), audio: UploadFile = File(...)):
                 "solved": False, "asked": s.asked, "empty": True,
                 "timings": {"stt_ms": int(sec * 1000), "judge_ms": 0, "tts_ms": 0},
                 "models": {"stt": model, "judge": ""}, "session": s.public(True)}
-    return await _answer(s, heard, sec, model)
+    out = await _answer(s, heard, sec, model)
+    s.state = "listening"
+    return out
 
 
 @app.post("/api/text")
@@ -985,7 +926,11 @@ async def ask_text(body: TextIn):
         s = get_session(body.session_id)
     except KeyError:
         return JSONResponse({"error": "сессия не найдена"}, status_code=404)
-    return await _answer(s, body.text.strip(), 0.0, "text")
+    if not rate_ok():
+        return JSONResponse({"error": "слишком много запросов, подождите минуту"}, status_code=429)
+    out = await _answer(s, body.text.strip(), 0.0, "text")
+    s.state = "listening"
+    return out
 
 
 @app.post("/api/tts")
