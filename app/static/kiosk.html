@@ -250,6 +250,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ================= состояние игры ================= */
 let FILLERS = ['f1','f2','f3','f4','f5','f6'];
+let LONG_FILLERS = [];      // первый филлер длинный и осмысленный: ожидание всё равно есть
 let fillerBusy = false;
 
 function fillerUrl(id){ return `/api/audio/${id}.wav`; }
@@ -257,6 +258,11 @@ function fillerUrl(id){ return `/api/audio/${id}.wav`; }
 /* говорим филлеры один за другим, пока ответ не готов: пауз не бывает */
 let answerReady = false;
 async function fillerLoop(){
+  // сначала одна длинная реплика, потом короткие — так ожидание не выглядит пустым
+  if(LONG_FILLERS.length && !answerReady){
+    const longId = LONG_FILLERS[Math.floor(Math.random() * LONG_FILLERS.length)];
+    await play(filler, fillerUrl(longId));
+  }
   let i = Math.floor(Math.random() * FILLERS.length);
   while(!answerReady){
     await play(filler, fillerUrl(FILLERS[i++ % FILLERS.length]));
@@ -288,6 +294,7 @@ function level(){
 }
 
 function startRecord(){
+  showHeard('');          // новый вопрос гостя — старая строка не должна висеть
   chunks = [];
   recorder = new MediaRecorder(micStream, {mimeType: 'audio/webm;codecs=opus'});
   recorder.ondataavailable = e => { if(e.data.size) chunks.push(e.data); };
@@ -329,6 +336,7 @@ let recStart = 0;
 async function handleUtterance(blob){
   if(busy || !session) return;
   busy = true;
+  showHeard('');          // пока ответа нет, показывать нечего
   const p = await checkNet();
   if(p.state !== 'ok'){                 // провайдер недоступен — честно предупреждаем
     hud('⚠ нет связи');
@@ -401,6 +409,7 @@ async function boot(){
     const st = await api('/api/start', {mode:'danetki'});
     session = st.session.id;
     FILLERS = st.fillers && st.fillers.length ? st.fillers : FILLERS;
+    LONG_FILLERS = st.long_fillers || [];
     if(st.settings){ VAD.silenceMs = st.settings.vad_silence_ms || VAD.silenceMs;
                      VAD.thrFactor = st.settings.vad_thr_factor || VAD.thrFactor; }
     localStorage.setItem('fl_session', session);
@@ -431,9 +440,17 @@ $('#go').onclick = async () => {
 };
 
 /* отладка подписей без микрофона: /?demo */
+/* отладка «двери»: /?door — показывает открытие портрета */
+const DOOR_DBG = new URLSearchParams(location.search).has('door');
+
 /* отладка баннера связи: /?net=unreachable|no_key|bad_key */
 const NET_DBG = new URLSearchParams(location.search).get('net');
 if(NET_DBG){ PROVIDER = {state: NET_DBG}; showNet(NET_TEXT[NET_DBG] || 'Нет связи с провайдером'); }
+
+if(DOOR_DBG){
+  $('#start').style.display = 'none';
+  setTimeout(()=>{ doorScene(); }, 600);
+}
 
 if(new URLSearchParams(location.search).has('demo')){
   showHeard('это одежда?'); showSub('Да, милочка, именно так.');

@@ -100,6 +100,21 @@ SECRETS = [
 ]
 
 # длинные филлеры: пока дама говорит, ответ уже готов
+LONG_FILLERS = {
+    "L1": "Так, посетитель. Прежде чем я отвечу, дай-ка мне собраться с мыслями: я вишу здесь "
+          "без малого четыре века, и за это время научилась не бросать слова на ветер. "
+          "Ты спрашиваешь, я взвешиваю. Не торопи старуху — терпение, милочка, украшает куда "
+          "больше, чем торопливость. Вот сейчас, ещё мгновение, и я скажу тебе всё как есть.",
+    "L2": "Ох, ну и вопросики у нынешней молодёжи. В мои времена так прямо и не спрашивали: "
+          "сначала кланялись, потом ждали позволения, и только затем открывали рот. "
+          "Но что ж с тобой делать — времена не те, рама та же. Дай мне перебрать свои "
+          "воспоминания, они у меня разложены не по полочкам, а как придётся.",
+    "L3": "Погоди-погоди, не части. Я женщина обстоятельная: сначала взвешу, потом отвечу, "
+          "и уж если отвечу — так отвечу, что не переспросишь. Ты пока переведи дыхание "
+          "и подумай, точно ли хочешь знать. А я посовещаюсь сама с собой — благо собеседник "
+          "я себе всегда находилась, за четыре-то столетия.",
+}
+
 FILLERS = {
     "s01": "Хм. Дай-ка подумать.",
     "s02": "Ну-ка, ну-ка.",
@@ -121,6 +136,21 @@ FILLERS = {
     "s18": "Ещё мгновение, милочка.",
     "s19": "Ах, оставь своё нетерпение.",
     "s20": "Сейчас скажу всё, что думаю.",
+    "s21": "Дай мне собраться с мыслями.",
+    "s22": "Вот это вопрос так вопрос.",
+    "s23": "Помолчи немного, я думаю.",
+    "s24": "Не всё так просто, голубчик.",
+    "s25": "Мгновение, и я отвечу.",
+    "s26": "Тут надо пораскинуть умом.",
+    "s27": "Рама старая, а голова ещё варит.",
+    "s28": "Секундочку, не перебивай.",
+    "s29": "Хм, любопытно ты спрашиваешь.",
+    "s30": "Сейчас-сейчас, не спеши.",
+    "s31": "Я подумаю, а ты подожди.",
+    "s32": "Вопрос ясен, ответ не сразу.",
+    "s33": "Дай-ка прикину.",
+    "s34": "Ох, и задал ты задачу.",
+    "s35": "Ещё немного терпения.",
 }
 
 # реплики «нет связи»: лежат в static/offline, чтобы звучать даже когда провайдер недоступен
@@ -145,6 +175,11 @@ JUDGE_SYSTEM = """Ты — Толстая дама, портрет-страж в
    Никаких шаблонов: каждый раз своими словами.
 3. На вопрос не по теме (о тебе, о самочувствии, комплименты, болтовня) — verdict=unknown,
    reply — достойный светский ответ в характере.
+3а. Реплика ОБЯЗАНА заканчиваться однозначным ответом одним словом: для yes — «Да.», «Верно.»
+   или «Правильно.»; для no — «Нет.», «Не он.», «Не это.», «Не она.»; для unknown — «Не знаю.»
+   Сначала живая фраза, последним словом — ответ. Пример: «Шляпницей меня ещё не называли. Нет.»
+3б. Если гость просит назвать ответ, подсказать или спрашивает не в форме да/нет — verdict=unknown,
+   reply заканчивается «Не знаю.» и содержит мысль: вопросы только «да» или «нет».
 4. Если услышанное — обрывок, бормотание, шум распознавания, а не вопрос, — verdict=unknown,
    и reply просит повторить.
 5. НИКОГДА не называй объект, его части и однокоренные слова, даже если гость угадал.
@@ -300,6 +335,25 @@ def _parse_json(txt: str) -> Optional[dict]:
     return d
 
 
+ANSWER_WORDS = {
+    "yes": ("да", "верно", "правильно", "именно так", "так и есть"),
+    "no": ("нет", "не он", "не она", "не это", "не оно", "не так", "неправда"),
+    "unknown": ("не знаю", "не имею понятия", "не имею представления", "не расслышала"),
+}
+
+
+def _ensure_answer_word(reply: str, verdict: str) -> str:
+    """Реплика должна заканчиваться однозначным «да/нет», иначе гость не поймёт ответ."""
+    clean = re.sub(r"[.!…»\s]+$", "", reply)
+    words = re.findall(r"[а-яёa-z]+", clean.lower())
+    tail1 = words[-1] if words else ""
+    tail2 = " ".join(words[-2:]) if len(words) > 1 else ""
+    if any(m == tail1 or m == tail2 for m in ANSWER_WORDS.get(verdict, ())):
+        return reply
+    word = {"yes": "Да.", "no": "Нет.", "unknown": "Не знаю."}.get(verdict, "Не знаю.")
+    return f"{reply.rstrip()} {word}"
+
+
 FALLBACK_REPLY = {"yes": "Да, милочка, именно так.",
                   "no": "Нет, дорогуша, всё совсем не так.",
                   "unknown": "Не имею ни малейшего понятия, о чём ты."}
@@ -326,6 +380,7 @@ async def judge(secret: str, hint: str, question: str) -> tuple[dict, str, float
                         model, d["choices"][0].get("finish_reason"), txt[:120])
             continue
         reply = parsed["reply"].strip().strip('"')
+        reply = _ensure_answer_word(reply, parsed["verdict"])
         if says_secret(reply, secret):          # страховка от раскрытия
             reply = FALLBACK_REPLY[parsed["verdict"]]
         return {"verdict": parsed["verdict"], "reply": reply}, model, time.time() - t0
@@ -422,7 +477,7 @@ async def ensure_offline() -> None:
 
 async def ensure_fillers() -> None:
     """Длинные филлеры готовим заранее: пока дама их говорит, ответ уже считается."""
-    for fid, text in FILLERS.items():
+    for fid, text in {**LONG_FILLERS, **FILLERS}.items():
         p = TTS_CACHE / f"{fid}.wav"
         if p.exists() and p.stat().st_size > 8000:
             continue
@@ -614,7 +669,8 @@ async def models():
 async def get_settings():
     return {"settings": SETTINGS, "defaults": DEFAULTS, "models": {
         "stt": [m["id"] for m in STT_MODELS], "judge": [m["id"] for m in JUDGE_MODELS],
-        "voices": VOICES}, "filler_pool": list(FILLERS)}
+        "voices": VOICES}, "filler_pool": list(FILLERS),
+        "long_filler_pool": list(LONG_FILLERS)}
 
 
 @app.post("/api/settings", dependencies=[Depends(op_guard)])
@@ -657,7 +713,8 @@ async def start(body: StartIn):
         audio = f"/api/audio/{path.name}"
     s.state = "listening"
     out = {"session": s.public(), "operator": s.public(True), "greeting": greeting,
-           "audio": audio, "settings": SETTINGS, "fillers": list(FILLERS)}
+           "audio": audio, "settings": SETTINGS,
+           "fillers": list(FILLERS), "long_fillers": list(LONG_FILLERS)}
     await emit({"type": "start", "operator": s.public(True), "session": s.public()})
     return out
 
