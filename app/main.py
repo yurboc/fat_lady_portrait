@@ -15,6 +15,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import time
 import uuid
 import wave
@@ -415,7 +416,7 @@ async def ensure_offline() -> None:
             continue
         path, _ = await synthesize(text)
         if path:
-            path.replace(target)
+            shutil.copyfile(path, target)      # /app/cache и /app/static — разные тома
             log.info("реплика %s готова", oid)
 
 
