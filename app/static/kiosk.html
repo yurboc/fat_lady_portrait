@@ -431,6 +431,10 @@ $('#go').onclick = async () => {
 };
 
 /* отладка подписей без микрофона: /?demo */
+/* отладка баннера связи: /?net=unreachable|no_key|bad_key */
+const NET_DBG = new URLSearchParams(location.search).get('net');
+if(NET_DBG){ PROVIDER = {state: NET_DBG}; showNet(NET_TEXT[NET_DBG] || 'Нет связи с провайдером'); }
+
 if(new URLSearchParams(location.search).has('demo')){
   showHeard('это одежда?'); showSub('Да, милочка, именно так.');
 }
