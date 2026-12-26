@@ -39,16 +39,25 @@
   #start p{opacity:.65;margin:0 0 22px;font-size:15px}
   #start button{font:inherit;font-size:19px;padding:14px 34px;border-radius:999px;cursor:pointer;
     color:#2a1a0c;background:linear-gradient(#e8cf9a,#c8a463);border:1px solid #8a6129}
-  .frame{transition:transform .7s cubic-bezier(.2,.8,.2,1)}
-  .frame.open{transform:perspective(1100px) rotateY(-7deg) translateX(-6px)}
-  #door{position:fixed;inset:0;display:none;place-items:center;pointer-events:none;z-index:8;
+  .frame{transition:transform .85s cubic-bezier(.3,.9,.25,1), filter .85s ease;
+    transform-origin:left center;will-change:transform}
+  .frame.open{transform:perspective(1500px) rotateY(-58deg) translateX(-2%);filter:brightness(.92)}
+  #light{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+    width:min(42vh,520px);height:min(72vh,880px);border-radius:6px;z-index:6;
+    background:radial-gradient(circle at 45% 40%, #fff6dc 0%, #ffe0a3 35%, #d9a24d 75%, #8a5c1e 100%);
+    box-shadow:0 0 140px 50px rgba(255,205,130,.45);opacity:0;transition:opacity .45s ease;
+    pointer-events:none}
+  #light.on{opacity:.95}
+  #door{position:fixed;inset:0;display:none;align-items:end;justify-items:center;
+    padding-bottom:9vh;pointer-events:none;z-index:8;
     font:400 32px ui-serif,Georgia,serif;color:#f6e6c4;text-shadow:0 3px 26px #000;letter-spacing:.02em;
     background:radial-gradient(circle at 50% 45%, rgba(255,215,150,.30), rgba(255,200,120,0) 62%)}
-  #door.on{display:grid;animation:doorflash 1.6s ease-out}
+  #door.on{display:grid;animation:doorflash 2s ease-out}
   @keyframes doorflash{0%{opacity:0}15%{opacity:1}100%{opacity:0}}
 </style></head>
 <body>
 <div id="wall"></div>
+<div id="light"></div>
 <div id="stage"><div class="frame"><canvas id="c" width="1080" height="1350"></canvas></div></div>
 <div id="guest"><span id="guestText"></span></div>
 <div id="door">Дверь открыта</div>
@@ -389,10 +398,16 @@ async function handleUtterance(blob){
 }
 
 async function doorScene(){
-  const door = $('#door'), fr = document.querySelector('.frame');
-  door.classList.add('on'); fr.classList.add('open');
-  await sleep(1800);
-  door.classList.remove('on'); fr.classList.remove('open');
+  const door = $('#door'), fr = document.querySelector('.frame'), light = $('#light');
+  light.classList.add('on');
+  await sleep(120);
+  fr.classList.add('open');          // рамка распахивается, за ней свет
+  door.classList.add('on');
+  await sleep(2600);
+  fr.classList.remove('open');
+  door.classList.remove('on');
+  await sleep(500);
+  light.classList.remove('on');
   showHeard('');                              // новому гостю — чистая строка
   try{
     await api('/api/next', {session_id: session, text: ''});   // та же страница, новая загадка
