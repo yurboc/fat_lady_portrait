@@ -1,0 +1,12 @@
+{
+  "name": "Толстая дама",
+  "short_name": "Дама",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#150f0a",
+  "theme_color": "#150f0a",
+  "icons": [
+    {"src": "/static/icons/lady-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/icons/lady-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
