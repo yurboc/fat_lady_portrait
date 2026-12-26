@@ -4,3 +4,5 @@ __pycache__/
 venv/
 *.zip
 app/version.json
+operator-cloud.bat
+kiosk-cloud.bat

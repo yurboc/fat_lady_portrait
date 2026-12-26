@@ -1,43 +1,300 @@
-# Толстая дама — портрет-страж (v2)
+# Толстая дама — говорящий портрет для вечеринки по Гарри Поттеру
 
-Гость говорит, портрет отвечает живым голосом. Данетки: да/нет, реплики генерирует
-языковая модель, озвучка — облачным женским голосом.
+Портрет на мониторе слушает гостя, отвечает живым женским голосом и играет в данетки:
+гость задаёт вопросы «да/нет», портрет отвечает репликой, сгенерированной языковой моделью,
+и открывает «дверь», когда ответ угадан.
 
-## Принципы v2
+Распознавание, судейство и озвучка идут через **OpenRouter** (облако). Локального whisper нет
+намеренно: на вечеринке важнее качество распознавания, чем автономность.
 
-| слой | модель | почему |
-|---|---|---|
-| распознавание | `qwen/qwen3.8-omni-flash`, резерв `google/gemini-3.7-flash` | замер: 1.00 совпадения слов на шумной записи (у gemini-3.7 — 0.84, у 3.5-lite — 0.75) |
-| судья | `anthropic/claude-sonnet-5.6`, резерв `openai/gpt-5.6-luna` | замер: 16/16 верных вердиктов, живые реплики без утечки ответа |
-| озвучка | `openai/gpt-audio-mini`, голос `nova` | текст читается дословно (проверено обратным распознаванием: 1.00) |
-| филлеры | 6 длинных реплик по 9–15 с | пока дама говорит, ответ уже готов: паузы не слышно |
+```
+голос гостя → VAD → webm → сервер → распознавание → судья → озвучка → wav → браузер
+                              └── короткие филлеры закрывают время ожидания ──┘
+```
 
-Локального whisper больше нет: только облако.
+---
 
-## Как идёт ход
+## 1. Что внутри
 
-1. Гость говорит, VAD (900 мс тишины) заканчивает запись.
-2. Сразу играет длинный филлер — он закрывает всё время ожидания.
-3. Сервер: распознавание (3–4 с) → судья (1,5–2 с) → озвучка (1,5–2 с).
-4. Филлер договаривает, затем звучит ответ; на экране две строки: «Вы: …» и «Дама: …».
-5. Если гость назвал ответ — «дверь открывается» и загадывается следующее.
+| слой | по умолчанию | резерв | почему так |
+|---|---|---|---|
+| распознавание | `google/gemini-3.7-flash` | `qwen/qwen3.8-omni-flash` | замер на реальной шумной записи: 0.84 совпадения слов. У `qwen` 1.00, но он отбивает часть аудио контент-фильтром и добавляет до 14 с задержки |
+| судья | `anthropic/claude-sonnet-5.6` | `openai/gpt-5.6-luna` | 16/16 верных вердиктов на контрольном наборе; реплики живые, ответ не раскрывается |
+| озвучка | `openai/gpt-audio-mini`, голос `nova` | — | проверка обратным распознаванием: 1.00, читает текст дословно |
+| филлеры | 20 коротких реплик, медиана 2.2 с | — | пока дама говорит, ответ уже готов; остановка — на границе фразы |
 
-## Запуск
+Замеры воспроизводимы: `tools/bench_stt.py`, `tools/bench_judge.py`.
 
-- на сервере: `docker compose up -d --build`
-- на ноутбуке: см. `LOCAL.md`
+Ключевые файлы:
 
-## Доступы
+```
+app/main.py               FastAPI: игра, распознавание, судья, озвучка, проверка провайдера
+app/static/kiosk.html     портрет: WebGL (дыхание, веки, челюсть), VAD, бегущая строка
+app/static/operator.html  пульт: статус, настройки, тесты, загадки
+app/static/portrait.jpg   картина; app/static/masks/* — маски рта и глаз
+app/static/offline/*.wav  реплики «нет связи с провайдером»
+tools/make_version.py     app/version.json = VERSION + git sha + дата
+docker-compose.yml        сервер (порт слушает только 127.0.0.1, наружу — nginx)
+docker-compose.local.yml  ноутбук
+```
 
-- киоск: `/` (открыт)
-- пульт: `/operator` (логин `operator`, пароль — см. `.env`, `OPERATOR_PASSWORD`)
-- всё, что раскрывает ответ (`/api/sessions`, `/api/secrets`, `/api/next`, `/api/settings`),
-  закрыто тем же паролем и на уровне приложения, и на уровне nginx.
+---
 
-## Проверки
+## 2. Быстрый старт на ноутбуке (Windows + Docker Desktop)
+
+1. Поставь Docker Desktop, включи WSL2, дождись зелёного значка.
+2. Распакуй архив в папку без пробелов, например `C:\fatlady`.
+3. В `.env` впиши ключ `OPENROUTER_API_KEY=sk-or-v1-...` и придумай `OPERATOR_PASSWORD`.
+4. Двойной клик `start-local.bat` — соберёт образ (3–6 минут в первый раз), дождётся
+   `/api/health` и откроет киоск и пульт. Либо вручную:
 
 ```bash
-python3 tools/bench_stt.py     # точность распознавания на реальной записи
-python3 tools/bench_judge.py   # вердикты судьи на 16 контрольных вопросах
-python3 tools/make_version.py  # версия для страниц
+docker compose -f docker-compose.local.yml up -d --build
+# киоск: http://localhost:8080/
+# пульт: http://localhost:8080/operator   (логин operator, пароль из .env)
 ```
+
+Микрофон на `localhost` работает без HTTPS — это «безопасный контекст» по стандарту браузера.
+
+Скрипты: `start-local.bat`, `kiosk-local.bat` (полный экран), `operator-local.bat`, `stop-local.bat`.
+
+---
+
+## 3. Установка на сервер (Ubuntu 22.04/24.04)
+
+Нужен VPS с публичным IP, 2+ ГБ RAM, 10 ГБ диска. GPU не нужен — всё в облаке.
+
+### 3.1 Docker
+
+```bash
+apt-get update && apt-get install -y docker.io docker-compose-v2
+systemctl enable --now docker
+```
+
+### 3.2 Код и конфиг
+
+```bash
+mkdir -p /root/fat-lady && cd /root/fat-lady
+git clone https://github.com/yurboc/fat_lady_portrait.git .
+cp .env.example .env
+nano .env
+```
+
+| переменная | зачем |
+|---|---|
+| `OPENROUTER_API_KEY` | ключ OpenRouter. Без него портрет скажет «меня забыли подключить» |
+| `OPERATOR_PASSWORD` | пароль пульта (basic auth nginx + проверка в приложении) |
+| `OPERATOR_TOKEN` | ключ входа в пульт по ссылке `?key=...` без ввода пароля |
+
+Токен: `python3 -c "import secrets;print(secrets.token_urlsafe(18))"`.
+
+### 3.3 Запуск
+
+```bash
+docker compose up -d --build
+curl -s localhost:8080/api/health | python3 -m json.tool
+```
+
+В ответе должно быть `"provider": {"state": "ok", ...}`.
+
+### 3.4 nginx + HTTPS + пароль на пульт
+
+HTTPS обязателен: без него браузер не даст микрофон на домене.
+
+```bash
+apt-get install -y nginx certbot python3-certbot-nginx
+cat > /etc/nginx/sites-available/fat-lady <<'NGINX'
+server {
+    listen 80;
+    server_name ВАШ.ДОМЕН;
+    return 301 https://$host$request_uri;
+}
+server {
+    listen 443 ssl http2;
+    server_name ВАШ.ДОМЕН;
+    ssl_certificate     /etc/letsencrypt/live/ВАШ.ДОМЕН/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/ВАШ.ДОМЕН/privkey.pem;
+    client_max_body_size 25m;
+
+    location / {                        # киоск и игровые запросы — открыты
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_read_timeout 180s;
+    }
+    location = /operator {              # пульт по паролю; вход по ключу идёт через /panel
+        auth_basic "Fat Lady operator";
+        auth_basic_user_file /etc/nginx/.htpasswd_fatlady;
+        proxy_pass http://127.0.0.1:8080;
+    }
+    location /ws/ {
+        auth_basic "Fat Lady operator";
+        auth_basic_user_file /etc/nginx/.htpasswd_fatlady;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+    }
+}
+NGINX
+ln -sf /etc/nginx/sites-available/fat-lady /etc/nginx/sites-enabled/fat-lady
+python3 -c "import crypt;print('operator:'+crypt.crypt('ПАРОЛЬ', crypt.mksalt(crypt.METHOD_SHA512)))" > /etc/nginx/.htpasswd_fatlady
+certbot --nginx -d ВАШ.ДОМЕН --non-interactive --agree-tos --register-unsafely-without-email --redirect
+nginx -t && systemctl reload nginx
+```
+
+Домена может не быть: `sslip.io` даёт обычный сертификат Let's Encrypt на IP —
+например `194-87-126-144.sslip.io`.
+
+### 3.5 Автозапуск
+
+В compose стоит `restart: unless-stopped` — контейнер поднимается после перезагрузки.
+Проверить: `docker compose ps`.
+
+### 3.6 Адреса
+
+| что | адрес |
+|---|---|
+| киоск | `https://ВАШ.ДОМЕН/` |
+| пульт по паролю | `https://ВАШ.ДОМЕН/operator` |
+| пульт по ключу | `https://ВАШ.ДОМЕН/panel?key=OPERATOR_TOKEN` |
+
+Скрипты Windows: `kiosk-cloud.bat` (полный экран) и `operator-cloud.bat`
+(ссылка уже с ключом — пароль вводить не нужно).
+
+---
+
+## 4. Инструкция другому агенту (развёртывание с нуля)
+
+Задача: развернуть репозиторий так, чтобы работало как на эталоне. Идти по шагам,
+после каждого — проверка. Модели не менять без замера.
+
+### 4.1 Подготовка
+
+1. `docker --version`, `docker compose version`, `nginx -v`, свободен ли 8080 (`ss -ltnp | grep 8080`).
+2. Скопировать репозиторий в `/root/fat-lady`. `.env` в git нет — создать из `.env.example`.
+3. Проверить в `.env`: `OPENROUTER_API_KEY`, `OPERATOR_PASSWORD`, `OPERATOR_TOKEN`.
+
+### 4.2 Сборка
+
+```bash
+cd /root/fat-lady
+docker compose build app      # 2-4 минуты
+docker compose up -d app
+```
+
+**Проверка:** `curl -s localhost:8080/api/health` → `ok: true`, `provider.state: "ok"`,
+`tts_cached` растёт (генерируются реплики при старте).
+
+### 4.3 Функциональная приёмка (проходить целиком)
+
+```bash
+# 1) провайдер и ключ
+curl -s localhost:8080/api/health | python3 -c "import sys,json;print(json.load(sys.stdin)['provider'])"
+
+# 2) текстовый ход: вердикт + живая реплика + аудио
+SID=$(curl -s -X POST localhost:8080/api/start -H 'Content-Type: application/json' \
+  -d '{"mode":"danetki","secret":"Мантия-невидимка"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["session"]["id"])')
+curl -s -X POST localhost:8080/api/text -H 'Content-Type: application/json' \
+  -d "{\"session_id\":\"$SID\",\"text\":\"Это одежда?\"}" | python3 -m json.tool
+# ожидание: verdict=yes, reply непустой, audio=/api/audio/*.wav
+
+# 3) угадывание
+curl -s -X POST localhost:8080/api/text -H 'Content-Type: application/json' \
+  -d "{\"session_id\":\"$SID\",\"text\":\"Это мантия-невидимка?\"}" | grep -o '"solved":true'
+
+# 4) распознавание голоса (нужен любой wav/webm с русской речью)
+curl -s -X POST localhost:8080/api/ask -F session_id=$SID -F audio=@/tmp/q.webm | python3 -m json.tool
+# ожидание: heard непустой, timings.stt_ms 2000-5000
+
+# 5) защита пульта
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/api/sessions                                        # 401
+curl -s -o /dev/null -w '%{http_code}\n' -H "X-Operator-Token: $OPERATOR_TOKEN" localhost:8080/api/sessions # 200
+
+# 6) живой поток для пульта
+curl -s -i -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" \
+  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "localhost:8080/live?key=$OPERATOR_TOKEN" --max-time 5 | head -1
+# ожидание: HTTP/1.1 101 Switching Protocols
+```
+
+### 4.4 Браузерная приёмка
+
+1. `https://ДОМЕН/` — портрет в раме, кнопка «Постучать», версия в левом нижнем углу.
+2. Нажать, разрешить микрофон, сказать «это одежда» — сверху побежит распознанный текст,
+   затем прозвучит ответ.
+3. `https://ДОМЕН/panel?key=...` — чип «провайдер: связь есть», видна сессия,
+   в ленте `🎤 гость говорит → ◐ думаю → ♪ отвечаю`.
+
+### 4.5 Чего не делать
+
+- Не менять модели «на глаз» — сначала замер (`tools/bench_stt.py`, `tools/bench_judge.py`).
+- Не возвращать локальный whisper: распознавание должно быть облачным.
+- Не открывать наружу порт 8080 (в compose он слушает только `127.0.0.1`).
+- Не запускать без HTTPS на домене: браузер не даст микрофон.
+- Не коммитить `.env`.
+- Reasoning-модели (`*-hydrogen`, `*-helium`, `*-neon`, `deepseek-v4.1-flash`) отдают пустой
+  `content` при `finish_reason=length` — в роли судьи их проверять на пустоту обязательно.
+
+### 4.6 Если провайдер недоступен из страны
+
+`state: unreachable` в `/api/health` → портрет и пульт покажут предупреждение.
+Варианты: прокси/VPN на сервере (`HTTPS_PROXY` для контейнера) или другой
+OpenAI-совместимый провайдер (правится константа `API` в `app/main.py`).
+
+---
+
+## 5. Проверка связи с провайдером
+
+Встроено, ставить отдельно нечего:
+
+- фоновая проверка `GET https://openrouter.ai/api/v1/key` каждые 45 с;
+- `/api/health` отдаёт `provider.state`: `ok`, `no_key`, `bad_key` (401), `no_credit` (402),
+  `unreachable`;
+- киоск показывает баннер сверху и произносит заранее записанную реплику
+  (`/static/offline/off_*.wav`) — она звучит, даже когда провайдер недоступен;
+- в пульте чип статуса, детали, задержка и кнопка «Проверить связь».
+
+---
+
+## 6. API (кратко)
+
+| метод | путь | доступ | что делает |
+|---|---|---|---|
+| GET | `/` | открыт | киоск |
+| GET | `/panel?key=` | ключ | пульт без пароля |
+| GET | `/operator` | basic auth | пульт по паролю |
+| GET | `/api/health` | открыт | здоровье + состояние провайдера |
+| POST | `/api/start` | открыт | новая игра, отдаёт сессию и приветствие |
+| POST | `/api/ask` | открыт | голос: multipart `session_id` + `audio` |
+| POST | `/api/text` | открыт | тот же ход текстом (тесты) |
+| POST | `/api/next` | открыт | следующая загадка после угадывания |
+| POST | `/api/tts` | открыт | озвучить произвольный текст |
+| GET | `/api/audio/{файл}` | открыт | готовый wav из кэша |
+| GET | `/api/settings` | открыт | текущие настройки |
+| POST | `/api/settings` | ключ/пароль | изменить настройки |
+| GET | `/api/secrets` | ключ/пароль | список загадок |
+| GET | `/api/sessions` | ключ/пароль | состояние сессий с ответом |
+| GET | `/api/provider/check` | ключ/пароль | принудительная проверка провайдера |
+| WS | `/live?key=` | ключ | поток событий для пульта |
+
+---
+
+## 7. Обслуживание
+
+```bash
+docker compose logs -f app            # живой лог
+docker compose up -d --build app      # обновить после правок
+docker compose down                   # остановить
+```
+
+- Версия на страницах — `VERSION` + git sha: `python3 tools/make_version.py` перед сборкой.
+- Загадки и подсказки — `SECRETS` в `app/main.py`.
+- Филлеры — `FILLERS` там же; при старте каждый проверяется обратным распознаванием
+  и перезаписывается, если модель добавила лишнее.
+- Кэш озвучки — том `tts-cache`; можно удалить, всё сгенерируется заново.
+
+## 8. Лицензия и данные
+
+Код — для личного использования. Портрет и голос принадлежат владельцу проекта.
+Реплики синтезируются облачным сервисом; текст вопросов гостей уходит провайдеру модели.
