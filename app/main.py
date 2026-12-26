@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -121,6 +122,15 @@ FILLERS = {
     "s20": "Сейчас скажу всё, что думаю.",
 }
 
+# реплики «нет связи»: лежат в static/offline, чтобы звучать даже когда провайдер недоступен
+OFFLINE = {
+    "off_no_key": "Ах, милочка, меня забыли подключить к миру. Позови ведущего: пусть проверит ключ.",
+    "off_bad_key": "Ключ, которым меня разбудили, не признают. Позови ведущего, голубчик.",
+    "off_unreachable": "Простите, я потеряла связь с внешним миром. Сейчас ничем не помогу — позовите ведущего.",
+}
+OFFLINE_DIR = STATIC / "offline"
+OFFLINE_DIR.mkdir(parents=True, exist_ok=True)
+
 JUDGE_SYSTEM = """Ты — Толстая дама, портрет-страж входа в гостиную Гриффиндора. Играешь с гостем в данетки:
 гость задаёт вопросы, ты отвечаешь на них короткой живой репликой.
 
@@ -139,6 +149,59 @@ JUDGE_SYSTEM = """Ты — Толстая дама, портрет-страж в
 5. НИКОГДА не называй объект, его части и однокоренные слова, даже если гость угадал.
    На просьбу назвать ответ — verdict=unknown с шутливым отказом.
 6. Ответ — только JSON: {{"verdict":"yes|no|unknown","reply":"..."}}"""
+
+
+# ---------------------------------------------------------------- провайдер
+
+PROVIDER: dict = {"state": "unknown", "detail": "", "latency_ms": 0, "checked": 0.0,
+                  "key": bool(KEY)}
+PROVIDER_HINT = {
+    "ok": "связь есть",
+    "no_key": "ключ OpenRouter не задан (OPENROUTER_API_KEY)",
+    "bad_key": "ключ OpenRouter не принят (401)",
+    "no_credit": "на ключе нет средств (402)",
+    "unreachable": "нет связи с openrouter.ai",
+    "unknown": "ещё не проверяли",
+}
+
+
+async def check_provider() -> dict:
+    """Живая проверка провайдера: нужна, потому что из России бывают блокировки."""
+    global PROVIDER
+    t0 = time.time()
+    state, detail, lat = "unreachable", "", 0
+    if not KEY:
+        state, detail = "no_key", PROVIDER_HINT["no_key"]
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=8) as c:
+                r = await c.get("https://openrouter.ai/api/v1/key",
+                                headers={"Authorization": f"Bearer {KEY}"})
+            lat = int((time.time() - t0) * 1000)
+            if r.status_code == 200:
+                state, detail = "ok", PROVIDER_HINT["ok"]
+            elif r.status_code == 401:
+                state, detail = "bad_key", PROVIDER_HINT["bad_key"]
+            elif r.status_code in (402, 403):
+                state, detail = "no_credit", PROVIDER_HINT["no_credit"]
+            else:
+                state, detail = "unreachable", f"HTTP {r.status_code} от openrouter.ai"
+        except Exception as e:  # noqa: BLE001
+            state, detail = "unreachable", f"{type(e).__name__}: {str(e)[:80]}"
+    PROVIDER = {"state": state, "detail": detail, "latency_ms": lat,
+                "checked": time.time(), "key": bool(KEY)}
+    log.info("провайдер: %s (%s)", state, detail)
+    await emit({"type": "provider", "provider": PROVIDER})
+    return PROVIDER
+
+
+async def provider_watchdog() -> None:
+    while True:
+        try:
+            await check_provider()
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(45)
 
 
 # ---------------------------------------------------------------- OpenRouter
@@ -345,6 +408,17 @@ async def _check_audio(path: Path, text: str) -> float:
     return len(ref & got) / len(ref)
 
 
+async def ensure_offline() -> None:
+    for oid, text in OFFLINE.items():
+        target = OFFLINE_DIR / f"{oid}.wav"
+        if target.exists() and target.stat().st_size > 4000:
+            continue
+        path, _ = await synthesize(text)
+        if path:
+            path.replace(target)
+            log.info("реплика %s готова", oid)
+
+
 async def ensure_fillers() -> None:
     """Длинные филлеры готовим заранее: пока дама их говорит, ответ уже считается."""
     for fid, text in FILLERS.items():
@@ -519,8 +593,15 @@ async def version():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "key": bool(KEY), "model": "v2", "tts_cached": len(list(TTS_CACHE.glob("*.wav"))),
-            "sessions": len(SESSIONS), "operators": len(OPERATORS)}
+    return {"ok": True, "key": bool(KEY), "model": "v2",
+            "tts_cached": len(list(TTS_CACHE.glob("*.wav"))),
+            "sessions": len(SESSIONS), "operators": len(OPERATORS),
+            "provider": PROVIDER, "provider_hint": PROVIDER_HINT.get(PROVIDER["state"], "")}
+
+
+@app.get("/api/provider/check", dependencies=[Depends(op_guard)])
+async def provider_check():
+    return await check_provider()
 
 
 @app.get("/api/models")
@@ -757,9 +838,12 @@ async def ws_session(sid: str, websocket: WebSocket):
 async def startup():
     log.info("старт v2: ключ %s, STT %s, судья %s",
              "есть" if KEY else "НЕТ", SETTINGS["stt_model"], SETTINGS["judge_model"])
+    await check_provider()
+    asyncio.create_task(provider_watchdog())
     if KEY:
         try:
+            await ensure_offline()
             await ensure_fillers()
-            log.info("филлеры готовы: %d", len(list(TTS_CACHE.glob("f*.wav"))))
+            log.info("филлеры готовы: %d", len(list(TTS_CACHE.glob("*.wav"))))
         except Exception as e:  # noqa: BLE001
             log.warning("филлеры не собрались: %s", e)
