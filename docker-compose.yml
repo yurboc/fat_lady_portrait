@@ -8,6 +8,7 @@ services:
     environment:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
     volumes:
       - tts-cache:/app/cache/tts
     restart: unless-stopped

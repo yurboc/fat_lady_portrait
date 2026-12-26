@@ -108,6 +108,13 @@
 </main>
 <script>
 const $ = s => document.querySelector(s);
+
+/* ключ доступа из ссылки ?key=... — чтобы не вводить пароль руками */
+const QP = new URLSearchParams(location.search);
+const KEY = QP.get('key') || localStorage.getItem('fl_key') || '';
+if(QP.get('key')) localStorage.setItem('fl_key', KEY);
+const HDR = KEY ? {'X-Operator-Token': KEY} : {};
+
 let sid = localStorage.getItem('fl_session') || null;
 let lastAudio = null;
 let MODELS = {stt: [], judge: [], voices: []};
@@ -146,8 +153,8 @@ function render(op){
 }
 
 async function loadSettings(){
-  const d = await (await fetch('/api/settings')).json();
-  const m = await (await fetch('/api/models')).json();
+  const d = await (await fetch('/api/settings', {headers: HDR})).json();
+  const m = await (await fetch('/api/models', {headers: HDR})).json();
   MODELS = {stt: m.stt.map(x=>x.id), judge: m.judge.map(x=>x.id), voices: m.voices};
   for(const x of m.stt) SCORES.stt[x.id] = `точность ${x.score.toFixed(2)} · ~${x.sec} с`;
   for(const x of m.judge) SCORES.judge[x.id] = `${x.score} · ~${x.sec} с`;
@@ -164,7 +171,7 @@ async function loadSettings(){
   $('#thr').value = d.settings.vad_thr_factor; $('#thrVal').textContent = d.settings.vad_thr_factor;
   $('#maxQ').value = d.settings.max_questions;
 
-  const secrets = await (await fetch('/api/secrets')).json();
+  const secrets = await (await fetch('/api/secrets', {headers: HDR})).json();
   $('#secretPick').innerHTML = secrets.map(s=>`<option>${s}</option>`).join('');
 }
 
@@ -179,8 +186,8 @@ $('#save').onclick = async () => {
     vad_silence_ms: Number($('#vad').value), vad_thr_factor: Number($('#thr').value),
     max_questions: Number($('#maxQ').value),
   };
-  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({patch})});
+  const r = await fetch('/api/settings', {method:'POST',
+    headers:{'Content-Type':'application/json', ...HDR}, body: JSON.stringify({patch})});
   const d = await r.json();
   $('#saveMsg').textContent = d.ok ? 'сохранено' : 'не применилось';
   feedPush('settings', `STT ${d.settings.stt_model}, судья ${d.settings.judge_model}, голос ${d.settings.tts_voice}`);
@@ -192,8 +199,8 @@ $('#askBtn').onclick = async () => {
   if(!q) return;
   if(!sid){ $('#testOut').textContent = 'сначала запустите киоск'; return; }
   const t0 = performance.now();
-  const d = await (await fetch('/api/text', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({session_id: sid, text: q})})).json();
+  const d = await (await fetch('/api/text', {method:'POST',
+    headers:{'Content-Type':'application/json', ...HDR}, body: JSON.stringify({session_id: sid, text: q})})).json();
   const ms = Math.round(performance.now() - t0);
   $('#testOut').textContent = `${d.verdict}: ${d.reply} (${ms} мс)`;
   feedPush('turn', `${q} → ${d.verdict}: ${d.reply}`);
@@ -202,8 +209,8 @@ $('#askBtn').onclick = async () => {
 
 $('#ttsBtn').onclick = async () => {
   const q = $('#testQ').value.trim() || 'Проверка голоса, милочка.';
-  const d = await (await fetch('/api/tts', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({text: q})})).json();
+  const d = await (await fetch('/api/tts', {method:'POST',
+    headers:{'Content-Type':'application/json', ...HDR}, body: JSON.stringify({text: q})})).json();
   if(d.audio){ lastAudio = d.audio; $('#player').src = d.audio; $('#player').play().catch(()=>{});
     $('#testOut').textContent = `озвучено за ${d.sec} с`; }
   else $('#testOut').textContent = 'озвучка не удалась';
@@ -212,7 +219,8 @@ $('#ttsBtn').onclick = async () => {
 $('#replay').onclick = () => { if(lastAudio){ $('#player').src = lastAudio; $('#player').play().catch(()=>{}); } };
 
 $('#resetBtn').onclick = async () => {
-  const d = await (await fetch('/api/start', {method:'POST', headers:{'Content-Type':'application/json'},
+  const d = await (await fetch('/api/start', {method:'POST',
+    headers:{'Content-Type':'application/json', ...HDR},
     body: JSON.stringify({mode:'danetki', secret: $('#secretPick').value || null})})).json();
   sid = d.session.id; localStorage.setItem('fl_session', sid);
   render(d.operator);
@@ -221,7 +229,8 @@ $('#resetBtn').onclick = async () => {
 
 $('#nextBtn').onclick = async () => {
   if(!sid) return;
-  const d = await (await fetch('/api/next', {method:'POST', headers:{'Content-Type':'application/json'},
+  const d = await (await fetch('/api/next', {method:'POST',
+    headers:{'Content-Type':'application/json', ...HDR},
     body: JSON.stringify({session_id: sid, text: ''})})).json();
   if(d.session) render(d.session);
   feedPush('round', 'загадано новое');
@@ -230,7 +239,8 @@ $('#nextBtn').onclick = async () => {
 function connect(){
   $('#ws').textContent = '…';
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws/_all`);
+  const wsUrl = `${proto}://${location.host}/ws/_all` + (KEY ? `?key=${encodeURIComponent(KEY)}` : '');
+  const ws = new WebSocket(wsUrl);
   ws.onopen = () => { $('#ws').textContent = 'ok'; };
   ws.onclose = () => { $('#ws').textContent = 'нет'; setState('idle'); setTimeout(connect, 2000); };
   ws.onmessage = ev => {
@@ -248,6 +258,10 @@ function connect(){
 }
 
 (async function boot(){
+  if(!KEY && !sessionStorage.getItem('fl_warned')){
+    sessionStorage.setItem('fl_warned', '1');
+    feedPush('error', 'нет ключа в ссылке (?key=...) — данные не загрузятся');
+  }
   fetch('/api/version').then(r=>r.json())
     .then(v => $('#ver').textContent = `версия v${v.version} · ${v.sha}`).catch(()=>{});
   await loadSettings();

@@ -41,6 +41,7 @@ STT_CACHE.mkdir(parents=True, exist_ok=True)
 
 KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OP_PASSWORD = os.getenv("OPERATOR_PASSWORD", "").strip()   # тот же, что у nginx
+OP_TOKEN = os.getenv("OPERATOR_TOKEN", "").strip()         # ключ из ссылки: вход без пароля
 API = "https://openrouter.ai/api/v1/chat/completions"
 
 # ---------------------------------------------------------------- модели и настройки
@@ -408,9 +409,15 @@ app = FastAPI(title="Fat Lady v2")
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 
+def _token_ok(value: Optional[str]) -> bool:
+    return bool(OP_TOKEN) and bool(value) and value == OP_TOKEN
+
+
 def op_guard(request: Request) -> bool:
-    """Пароль пульта: то, что раскрывает ответ, гостям недоступно."""
-    if not OP_PASSWORD:
+    """Пароль или ключ из ссылки: то, что раскрывает ответ, гостям недоступно."""
+    if not OP_PASSWORD and not OP_TOKEN:
+        return True
+    if _token_ok(request.headers.get("x-operator-token")) or _token_ok(request.query_params.get("key")):
         return True
     head = request.headers.get("authorization", "")
     if not head.lower().startswith("basic "):
@@ -493,6 +500,12 @@ async def kiosk():
 
 @app.get("/operator")
 async def operator_page():
+    return FileResponse(STATIC / "operator.html")
+
+
+@app.get("/panel")
+async def panel_page():
+    """Та же панель, но доступна по ссылке с ключом: ?key=... — без окна пароля."""
     return FileResponse(STATIC / "operator.html")
 
 
@@ -692,7 +705,19 @@ async def operator_ping(body: TextIn):
 
 
 @app.websocket("/ws/_all")
-async def ws_all(websocket: WebSocket):
+async def ws_all(websocket: WebSocket, key: Optional[str] = None):
+    if (OP_PASSWORD or OP_TOKEN) and not _token_ok(key):
+        head = websocket.headers.get("authorization", "")
+        ok = False
+        if head.lower().startswith("basic "):
+            try:
+                _, _, pw = base64.b64decode(head[6:]).decode().partition(":")
+                ok = bool(OP_PASSWORD) and pw == OP_PASSWORD
+            except Exception:  # noqa: BLE001
+                ok = False
+        if not ok:
+            await websocket.close(code=1008)
+            return
     await websocket.accept()
     OPERATORS.add(websocket)
     latest = max(SESSIONS.values(), key=lambda x: x.created) if SESSIONS else None
