@@ -64,8 +64,8 @@ JUDGE_MODELS = [
 VOICES = ["nova", "shimmer", "coral", "sage"]
 
 DEFAULTS = {
-    "stt_model": "qwen/qwen3.8-omni-flash",
-    "stt_fallback": "google/gemini-3.7-flash",
+    "stt_model": "google/gemini-3.7-flash",
+    "stt_fallback": "qwen/qwen3.8-omni-flash",
     "judge_model": "anthropic/claude-sonnet-5.6",
     "judge_fallback": "openai/gpt-5.6-luna",
     "tts_model": "openai/gpt-audio-mini",
